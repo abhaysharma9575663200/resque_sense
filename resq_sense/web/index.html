@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>ResQ Sense · Mission Console</title>
+  <link rel="icon" href="/console/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="/console/fonts/barlow-500.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/console/console.css">
+  <script type="module" src="/console/console.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to console</a>
+
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="8.5" />
+        <path d="M12 1.5v6M12 16.5v6M1.5 12h6M16.5 12h6" />
+        <circle class="brand-core" cx="12" cy="12" r="1.6" />
+      </svg>
+      <div class="brand-text">
+        <span class="wordmark">ResQ Sense</span>
+        <span class="brand-sub">Mission console</span>
+      </div>
+    </div>
+
+    <nav class="views" aria-label="Views">
+      <button class="view-tab" data-view="ops" aria-current="page">Operations</button>
+      <button class="view-tab" data-view="analytics">Analytics</button>
+      <button class="view-tab" data-view="system">System</button>
+    </nav>
+
+    <div class="kpis" aria-label="Incidents logged, all time">
+      <div class="kpi">
+        <span class="kpi-label">Logged</span>
+        <span class="kpi-value" id="kpi-total">–</span>
+      </div>
+      <div class="kpi" data-level="CRITICAL">
+        <span class="kpi-label" data-icon="CRITICAL">Critical</span>
+        <span class="kpi-value" id="kpi-CRITICAL">–</span>
+      </div>
+      <div class="kpi" data-level="WARNING">
+        <span class="kpi-label" data-icon="WARNING">Warning</span>
+        <span class="kpi-value" id="kpi-WARNING">–</span>
+      </div>
+      <div class="kpi" data-level="AMBULATORY">
+        <span class="kpi-label" data-icon="AMBULATORY">Ambulatory</span>
+        <span class="kpi-value" id="kpi-AMBULATORY">–</span>
+      </div>
+    </div>
+
+    <div class="status">
+      <span class="status-line"><span class="status-dot" id="status-dot"></span><span id="status-text">Connecting</span></span>
+      <span class="clock mono" id="clock">--:--:-- UTC</span>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- ============================================================ OPERATIONS -->
+    <section class="view view-ops" id="view-ops" aria-label="Operations">
+
+      <aside class="pane queue" aria-labelledby="queue-title">
+        <div class="pane-head">
+          <div class="pane-title">
+            <h2 class="eyebrow" id="queue-title">Queue</h2>
+          </div>
+          <div class="seg-control" role="group" aria-label="Sort queue">
+            <button data-sort="priority" aria-pressed="true">Priority</button>
+            <button data-sort="latest" aria-pressed="false">Latest</button>
+          </div>
+        </div>
+        <div class="queue-filters">
+          <div class="chips" role="group" aria-label="Filter by priority" id="level-chips"></div>
+          <label class="field field-inline">
+            <span class="field-label">Sector</span>
+            <select id="queue-sector"><option value="">All sectors</option></select>
+          </label>
+        </div>
+        <div class="queue-list" id="queue-list" aria-live="off"></div>
+        <div class="pane-foot">
+          <span class="foot-note" id="queue-note">Refreshes every 3 s</span>
+          <button class="btn btn-ghost" id="export-csv">Export CSV</button>
+        </div>
+      </aside>
+
+      <section class="pane sensor" aria-labelledby="sensor-title">
+        <div class="pane-head">
+          <div class="pane-title">
+            <h2 class="eyebrow" id="sensor-title">Sensor</h2>
+            <div class="seg-control" role="group" aria-label="Source">
+              <button data-source="image" aria-pressed="true">Image</button>
+              <button data-source="camera" aria-pressed="false">Camera</button>
+            </div>
+          </div>
+          <div class="hud mono" id="hud" aria-live="polite"></div>
+        </div>
+
+        <div class="stage" id="stage">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+          <img id="stage-image" alt="" hidden>
+          <video id="stage-video" playsinline muted hidden></video>
+          <svg id="overlay" class="overlay" preserveAspectRatio="xMidYMid meet" hidden></svg>
+          <div class="stage-empty" id="stage-empty">
+            <p class="eyebrow">Image analysis</p>
+            <h3 class="stage-headline">Drop aerial or ground imagery</h3>
+            <p class="stage-sub">JPEG, PNG or BMP. People are detected, ranked by posture and logged as incidents.</p>
+            <label class="btn btn-primary">
+              <input type="file" id="file-input" accept="image/jpeg,image/png,image/bmp" hidden>
+              Choose image
+            </label>
+          </div>
+          <div class="stage-busy" id="stage-busy" hidden><span class="spinner"></span><span>Analysing</span></div>
+        </div>
+
+        <div class="legend-row" id="frame-legend" aria-label="Detections in this frame"></div>
+
+        <div class="controls">
+          <div class="controls-fields">
+            <label class="field">
+              <span class="field-label">Sector</span>
+              <input type="text" id="ctl-sector" value="Sector A" maxlength="64" spellcheck="false">
+            </label>
+            <label class="field">
+              <span class="field-label">View filter</span>
+              <select id="ctl-filter"></select>
+            </label>
+            <label class="field field-range">
+              <span class="field-label">Confidence <output id="ctl-conf-out" class="mono">0.25</output></span>
+              <input type="range" id="ctl-conf" min="0.05" max="0.9" step="0.05" value="0.25">
+            </label>
+          </div>
+          <div class="controls-bar">
+            <div class="controls-switches">
+              <label class="switch">
+                <input type="checkbox" id="ctl-tiled">
+                <span class="switch-track" aria-hidden="true"></span>
+                <span class="switch-label">Tiled detection</span>
+              </label>
+              <label class="switch">
+                <input type="checkbox" id="ctl-log" checked>
+                <span class="switch-track" aria-hidden="true"></span>
+                <span class="switch-label">Log incidents</span>
+              </label>
+            </div>
+            <div class="controls-actions">
+              <label class="btn btn-ghost" id="btn-load" title="Load another image">
+                <input type="file" id="file-input-2" accept="image/jpeg,image/png,image/bmp" hidden>
+                Load image
+              </label>
+              <button class="btn btn-primary" id="btn-run" disabled>Analyse</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <aside class="pane detail" aria-labelledby="detail-title">
+        <div class="pane-head">
+          <div class="pane-title">
+            <h2 class="eyebrow" id="detail-title">Incident</h2>
+          </div>
+          <button class="btn btn-ghost btn-small" id="detail-close" hidden>Clear</button>
+        </div>
+        <div class="detail-body" id="detail-body"></div>
+      </aside>
+    </section>
+
+    <!-- ============================================================ ANALYTICS -->
+    <section class="view view-analytics" id="view-analytics" aria-label="Analytics" hidden>
+      <div class="filter-row">
+        <div class="seg-control" role="group" aria-label="Time range" id="range-control">
+          <button data-range="hour" aria-pressed="false">Last hour</button>
+          <button data-range="day" aria-pressed="false">24 hours</button>
+          <button data-range="week" aria-pressed="false">7 days</button>
+          <button data-range="all" aria-pressed="true">All time</button>
+        </div>
+        <label class="field field-inline">
+          <span class="field-label">Sector</span>
+          <select id="an-sector"><option value="">All sectors</option></select>
+        </label>
+        <span class="foot-note" id="an-note"></span>
+        <button class="btn btn-ghost" id="an-export">Export CSV</button>
+      </div>
+
+      <div class="an-body" id="an-body">
+        <div class="tiles" id="an-tiles"></div>
+
+        <div class="card card-wide">
+          <div class="card-head">
+            <h3 class="card-title">Priority mix</h3>
+            <p class="card-sub">Share of incidents in range by posture priority</p>
+          </div>
+          <div id="an-mix"></div>
+        </div>
+
+        <div class="an-grid">
+          <div class="card span-2">
+            <div class="card-head">
+              <h3 class="card-title">Incidents over time</h3>
+              <p class="card-sub" id="an-timeline-sub"></p>
+            </div>
+            <div class="legend" id="an-timeline-legend"></div>
+            <div class="chart" id="an-timeline"></div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h3 class="card-title">Incidents by sector</h3>
+              <p class="card-sub">Top sectors in range</p>
+            </div>
+            <div id="an-sectors"></div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h3 class="card-title">Detection confidence</h3>
+              <p class="card-sub">Incidents per confidence band</p>
+            </div>
+            <div class="chart" id="an-conf"></div>
+          </div>
+          <div class="card span-2">
+            <div class="card-head">
+              <h3 class="card-title">Incident log</h3>
+              <p class="card-sub" id="an-table-sub"></p>
+            </div>
+            <div class="table-wrap" id="an-table"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ SYSTEM -->
+    <section class="view view-system" id="view-system" aria-label="System" hidden>
+      <div class="sys-grid">
+        <div class="card">
+          <div class="card-head"><h3 class="card-title">Service</h3></div>
+          <dl class="facts" id="sys-facts"></dl>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3 class="card-title">Access</h3>
+            <p class="card-sub" id="sys-auth-sub"></p>
+          </div>
+          <form class="key-form" id="key-form" autocomplete="off">
+            <label class="field">
+              <span class="field-label">API key</span>
+              <input type="password" id="api-key" placeholder="X-API-Key" spellcheck="false">
+            </label>
+            <div class="key-actions">
+              <button class="btn btn-primary" type="submit">Save key</button>
+              <button class="btn btn-ghost" type="button" id="api-key-clear">Forget</button>
+            </div>
+            <p class="foot-note">Stored in this browser only and sent as the X-API-Key header.</p>
+          </form>
+          <div class="link-list">
+            <a class="btn btn-ghost" href="/docs" target="_blank" rel="noopener">API reference</a>
+            <a class="btn btn-ghost" href="/health" target="_blank" rel="noopener">Health JSON</a>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3 class="card-title">About this system</h3></div>
+          <div class="prose">
+            <p>ResQ Sense finds people in search-and-rescue imagery, ranks them by body posture and keeps an auditable incident log with privacy-filtered snapshots.</p>
+            <p><strong>Priority is a box-shape heuristic, not medical triage.</strong> The detector is a general COCO-trained YOLOv8 model that has not yet been evaluated on disaster imagery. A person must verify every detection before it informs a rescue decision.</p>
+            <p class="cite">Research basis: Vivek Sharma &amp; Manish Dixit, “Human Body Detection in Disaster Environments: A Review of Framework Design and Development Strategies,” JGREC 1(9), 2025.</p>
+            <p class="cite">Designed by Madhusudan Upadhyay, Abhay Sharma and Mihir Chaudhary.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

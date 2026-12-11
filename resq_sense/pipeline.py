@@ -1,4 +1,4 @@
-"""One frame-processing path shared by the live HUD, the dashboard and the API.
+"""One frame-processing path shared by the live HUD and the API (and so the web console).
 
 filter -> detect (plain or tiled) -> track -> triage -> log incidents -> alert
 """

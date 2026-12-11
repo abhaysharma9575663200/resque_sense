@@ -135,13 +135,23 @@ class IncidentStore:
                 "SELECT triage_level, COUNT(*) FROM incidents GROUP BY triage_level"
             ).fetchall()
             sectors = self._db.execute("SELECT COUNT(DISTINCT sector) FROM incidents").fetchone()[0]
+            by_sector = self._db.execute(
+                "SELECT sector, COUNT(*) AS n FROM incidents "
+                "GROUP BY sector ORDER BY n DESC, sector LIMIT 100"
+            ).fetchall()
             tracked = self._db.execute(
                 "SELECT COUNT(*) FROM (SELECT DISTINCT source, sector, tracker_id FROM incidents "
                 "WHERE tracker_id IS NOT NULL)"
             ).fetchone()[0]
         by_level = {"CRITICAL": 0, "WARNING": 0, "AMBULATORY": 0}
         by_level.update({level: n for level, n in levels})
-        return {"total": total, "by_level": by_level, "sectors": sectors, "tracked_people": tracked}
+        return {
+            "total": total,
+            "by_level": by_level,
+            "sectors": sectors,
+            "by_sector": {sector: n for sector, n in by_sector},
+            "tracked_people": tracked,
+        }
 
     def to_csv(self) -> str:
         buffer = io.StringIO()
@@ -154,12 +164,6 @@ class IncidentStore:
             data["box"] = " ".join(str(v) for v in data["box"])
             writer.writerow({k: data.get(k) for k in CSV_COLUMNS})
         return buffer.getvalue()
-
-    def dataframe(self):
-        import pandas as pd  # optional dependency (ui extra)
-
-        with self._lock:
-            return pd.read_sql_query("SELECT * FROM incidents ORDER BY id", self._db)
 
     def snapshot_path(self, name: str | None) -> Path | None:
         """Resolve a stored snapshot name inside snapshots_dir (never outside it)."""

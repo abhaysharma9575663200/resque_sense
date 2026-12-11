@@ -10,7 +10,6 @@ repos:
       - id: check-yaml
       - id: end-of-file-fixer
       - id: trailing-whitespace
-        exclude: ^app_dashboard\.py$ # markdown line breaks
       - id: detect-private-key
 
   - repo: https://github.com/astral-sh/ruff-pre-commit

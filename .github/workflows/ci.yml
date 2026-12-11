@@ -23,6 +23,8 @@ jobs:
       - run: pip install ruff==0.17.7
       - run: ruff check .
       - run: ruff format --check .
+      - name: Console JavaScript parses
+        run: node --check resq_sense/web/console.js
 
   test:
     runs-on: ubuntu-latest
@@ -41,10 +43,10 @@ jobs:
       - name: Install CPU-only PyTorch
         run: pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
       - name: Install package
-        run: pip install -e ".[api,ui,dev]"
+        run: pip install -e ".[api,dev]"
       - name: Unit tests
         run: pytest -m "not model"
-      - name: Model, API and dashboard tests
+      - name: Model, API and console tests
         run: pytest -m model
 
   docker:

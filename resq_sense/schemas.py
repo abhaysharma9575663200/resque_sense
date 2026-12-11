@@ -77,6 +77,7 @@ class IncidentSummary(BaseModel):
     total: int
     by_level: dict[str, int]
     sectors: int
+    by_sector: dict[str, int] = Field(default_factory=dict, description="Top 100 sectors by incident count")
     tracked_people: int
 
 
@@ -88,6 +89,10 @@ class HealthOut(BaseModel):
     tracker: str
     tiled: bool
     privacy: str
+    auth_required: bool = False
+    alerts_enabled: bool = False
+    retention_days: int = 0
+    max_upload_mb: int = 15
 
 
 def level_counts(detections: list[Detection]) -> dict[str, int]:

@@ -1,12 +1,15 @@
 """REST API.
 
-Run with ``resq serve`` or ``uvicorn resq_sense.api:app``. Interactive docs at /docs.
+Run with ``resq serve`` or ``uvicorn resq_sense.api:app``.
+The operator console is served at /, interactive API docs at /docs.
 """
 
 from __future__ import annotations
 
 import logging
+import mimetypes
 import secrets
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -14,6 +17,7 @@ import cv2
 import numpy as np
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
 
 from . import __version__
 from .log import configure_logging
@@ -30,6 +34,30 @@ from .settings import Settings, get_settings
 from .vision_filters import AVAILABLE_FILTERS, FILTER_NORMAL, normalize_filter
 
 log = logging.getLogger(__name__)
+
+WEB_DIR = Path(__file__).parent / "web"
+
+# Do not rely on the OS registry (Windows maps some of these wrongly); browsers reject
+# module scripts and fonts served with the wrong type when nosniff is set.
+for _type, _ext in (
+    ("text/javascript", ".js"),
+    ("text/css", ".css"),
+    ("image/svg+xml", ".svg"),
+    ("font/woff2", ".woff2"),
+):
+    mimetypes.add_type(_type, _ext)
+
+# The console loads only its own files; everything else is refused by the browser.
+CONSOLE_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; "
+        "style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self'; "
+        "object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "camera=(self), microphone=(), geolocation=()",
+}
 
 
 def create_app(settings: Settings | None = None, pipeline: Pipeline | None = None) -> FastAPI:
@@ -75,6 +103,15 @@ def create_app(settings: Settings | None = None, pipeline: Pipeline | None = Non
         return IncidentOut(**{k: v for k, v in incident.items() if k != "snapshot"}, snapshot_url=url)
 
     auth = [Depends(require_api_key)]
+    stream_lock = threading.Lock()  # tracker state is shared by one video stream at a time
+
+    # ------------------------------------------------------------------ console
+
+    @app.get("/", include_in_schema=False)
+    def console() -> FileResponse:
+        return FileResponse(WEB_DIR / "index.html", headers=CONSOLE_HEADERS)
+
+    app.mount("/console", StaticFiles(directory=WEB_DIR), name="console")
 
     # ------------------------------------------------------------------ system
 
@@ -88,6 +125,10 @@ def create_app(settings: Settings | None = None, pipeline: Pipeline | None = Non
             tracker=s.tracker,
             tiled=s.tiled,
             privacy=s.privacy,
+            auth_required=bool(s.api_key),
+            alerts_enabled=bool(s.alert_webhook_url),
+            retention_days=s.retention_days,
+            max_upload_mb=s.max_upload_mb,
         )
 
     @app.get("/v1/models", dependencies=auth, tags=["system"])
@@ -106,6 +147,11 @@ def create_app(settings: Settings | None = None, pipeline: Pipeline | None = Non
         tiled: bool | None = Query(None, description="Sliced inference for small/aerial people"),
         sector: str = Query("Unspecified", max_length=64),
         log_incidents: bool = Query(False, alias="log", description="Store detections as incidents"),
+        track: bool = Query(
+            False,
+            description="Keep track IDs across calls, for frames of one video stream. "
+            "With log=true each tracked person is then logged once, not on every frame.",
+        ),
         annotate: bool = Query(False, description="Return the annotated JPEG instead of JSON"),
         p: Pipeline = Depends(get_pipeline),
     ):
@@ -121,16 +167,19 @@ def create_app(settings: Settings | None = None, pipeline: Pipeline | None = Non
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-        result = p.process(
-            image,
-            conf=conf,
-            iou=iou,
-            filter_name=filter_name,
-            sector=sector,
-            tiled=tiled,
-            track=False,
-            log=log_incidents,
-        )
+        options = {
+            "conf": conf,
+            "iou": iou,
+            "filter_name": filter_name,
+            "sector": sector,
+            "tiled": tiled,
+            "log": log_incidents,
+        }
+        if track:
+            with stream_lock:
+                result = p.process(image, track=True, **options)
+        else:
+            result = p.process(image, track=False, **options)
         if annotate:
             ok, jpeg = cv2.imencode(".jpg", p.render(result, sector=sector))
             if not ok:
@@ -154,6 +203,13 @@ def create_app(settings: Settings | None = None, pipeline: Pipeline | None = Non
             filter=result.filter_name,
             incidents_logged=len(result.new_incidents),
         )
+
+    @app.post("/v1/stream/reset", dependencies=auth, tags=["detection"])
+    def reset_stream(p: Pipeline = Depends(get_pipeline)) -> dict:
+        """Forget track IDs before a new video stream, so its people are logged afresh."""
+        with stream_lock:
+            p.reset()
+        return {"status": "reset"}
 
     # ------------------------------------------------------------------ incidents
     # Fixed paths are declared before /v1/incidents/{incident_id}.

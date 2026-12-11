@@ -61,6 +61,8 @@ def test_store_summary_and_csv(store):
     summary = store.summary()
     assert summary["total"] == 2
     assert summary["by_level"] == {"CRITICAL": 1, "WARNING": 0, "AMBULATORY": 1}
+    assert summary["sectors"] == 1
+    assert summary["by_sector"] == {"A": 2}
 
     lines = store.to_csv().strip().splitlines()
     assert lines[0].startswith("id,timestamp,sector")

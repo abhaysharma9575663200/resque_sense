@@ -5,8 +5,10 @@
 ![License](https://img.shields.io/badge/license-AGPL--3.0-green)
 
 Person detection and incident pipeline for search-and-rescue imagery. It provides a detection
-engine, a REST API, an incident database with webhook alerts, a live video HUD and a
-Streamlit dashboard, all built on one shared pipeline.
+engine, a REST API, an incident database with webhook alerts, a browser-based mission console
+and a live video HUD, all built on one shared pipeline.
+
+![Mission console, analytics view](docs/console-analytics.png)
 
 > **Status: v0.2, prototype model.** The detector is the stock COCO-pretrained YOLOv8n,
 > not yet trained or evaluated on disaster imagery ([model card](MODEL_CARD.md)). Priority
@@ -30,10 +32,10 @@ flowchart LR
         L --> W[Webhook alerts]
     end
     CAM --> LIVE[resq live]
-    CAM --> DASH[Streamlit dashboard]
-    IMG --> API[FastAPI service]
-    IMG --> DASH
-    LIVE & DASH & API --> F
+    CAM --> CON[Mission console<br/>browser]
+    IMG --> CON
+    CON --> API[FastAPI service]
+    LIVE & API --> F
     API --> DB
 ```
 
@@ -48,7 +50,7 @@ flowchart LR
 | Incident log | One row per tracked person (again if their priority changes), in SQLite with CSV export and retention purge. |
 | Privacy | Saved crops get faces blurred (OpenCV YuNet). If the face model is missing, the whole crop is pixelated. |
 | Alerts | JSON webhook for new incidents at or above a chosen level, sent in the background. |
-| Interfaces | REST API, `resq` CLI, OpenCV live HUD, Streamlit dashboard. |
+| Interfaces | Mission console (browser), REST API, `resq` CLI, OpenCV live HUD. |
 | View filters | CLAHE low-light, edge contrast, false-colour palettes (a visual aid, not thermal data). |
 
 ## Quick start
@@ -56,7 +58,7 @@ flowchart LR
 ```bash
 git clone https://github.com/abhaysharma9575663200/resque_sense.git
 cd resque_sense
-pip install -e ".[api,ui]"        # add ,dev for tests and linting
+pip install -e ".[api]"           # add ,dev for tests and linting
 ```
 
 The default weights (`yolov8n.pt`) and the face model download on first use.
@@ -65,19 +67,34 @@ The default weights (`yolov8n.pt`) and the face model download on first use.
 resq detect tests/test_image.jpg --tiled --out annotated.jpg   # one image
 resq live --source 0                                           # webcam HUD (T: filters, S: save, Q: quit)
 resq live --source rtsp://camera/stream --headless --record out.mp4
-resq serve                                                     # API on http://127.0.0.1:8000 (docs at /docs)
-streamlit run app_dashboard.py                                 # dashboard
+resq serve                                                     # console at http://127.0.0.1:8000, API docs at /docs
 resq benchmark --tiled                                         # latency table
 ```
+
+## Mission console
+
+`resq serve` serves an operator console at http://127.0.0.1:8000. It is plain HTML, CSS and
+JavaScript with bundled fonts, so it works offline and needs no build step.
+
+| View | What it shows |
+|---|---|
+| Operations | Incident queue (priority or latest, level and sector filters), sensor view for images or a live browser camera with detection boxes, and the selected incident with its privacy-filtered snapshot |
+| Analytics | Totals, priority mix, incidents over time, by sector and by confidence, and the incident log, for the last hour, 24 hours, 7 days or all time |
+| System | Service settings, API key entry, licence and research notes |
+
+The browser camera needs `localhost` or HTTPS. Frames go to `/v1/detect?track=true`, so each
+tracked person is logged once. The page is served with a strict content security policy, and all
+server data is inserted as text, never as HTML.
 
 ## REST API
 
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/health` | Status, version, model, tracker (no auth) |
-| POST | `/v1/detect` | Detect people in an uploaded image; `?tiled=`, `?filter=`, `?conf=`, `?log=true` to store incidents, `?annotate=true` for a JPEG |
+| POST | `/v1/detect` | Detect people in an uploaded image; `?tiled=`, `?filter=`, `?conf=`, `?log=true` to store incidents, `?track=true` for frames of one video stream, `?annotate=true` for a JPEG |
+| POST | `/v1/stream/reset` | Forget track IDs before a new video stream |
 | GET | `/v1/incidents` | List incidents, newest first; `?level=`, `?sector=`, `?since=`, `?limit=`, `?offset=` |
-| GET | `/v1/incidents/summary` | Totals by priority level |
+| GET | `/v1/incidents/summary` | Totals by priority level and by sector |
 | GET | `/v1/incidents/export.csv` | Full log as CSV |
 | GET | `/v1/incidents/{id}` | One incident |
 | GET | `/v1/incidents/{id}/snapshot` | Its privacy-filtered crop |
@@ -132,9 +149,9 @@ Tiling trades speed for recall on small people. ONNX Runtime was not faster than
 ## Development
 
 ```bash
-pip install -e ".[api,ui,dev]"
+pip install -e ".[api,dev]"
 pytest -m "not model"     # 36 fast tests, no weights needed
-pytest -m model           # 18 tests with the real model, API and dashboard
+pytest -m model           # 25 tests with the real model, API, video streams and console
 ruff check . && ruff format --check .
 pre-commit install        # hooks: ruff, large files, no weights or PDFs
 ```
@@ -158,7 +175,7 @@ resq_sense/
   api.py              FastAPI service
   cli.py              `resq` command
   live.py             OpenCV live HUD
-app_dashboard.py      Streamlit dashboard
+  web/                mission console (HTML, CSS, JS, fonts)
 app_live.py           wrapper for `resq live`
 tests/                pytest suite and test image
 ```

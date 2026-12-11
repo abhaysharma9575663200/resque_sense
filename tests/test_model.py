@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import sys
+import re
 
 import numpy as np
 import pytest
@@ -11,7 +11,6 @@ from fastapi.testclient import TestClient
 
 from resq_sense.api import create_app
 from resq_sense.pipeline import Pipeline
-from resq_sense.settings import ROOT_DIR, get_settings
 
 pytestmark = pytest.mark.model
 
@@ -158,21 +157,63 @@ def test_incident_flow(client):
     assert client.get("/v1/incidents/999999").status_code == 404
 
 
-# ---------------------------------------------------------------- dashboard
+# ---------------------------------------------------------------- video streams
 
 
-def test_dashboard_renders(monkeypatch, tmp_path):
-    from streamlit.testing.v1 import AppTest
+def test_stream_tracking_logs_each_person_once(client):
+    assert client.post("/v1/stream/reset").json() == {"status": "reset"}
+    params = {"log": "true", "track": "true", "sector": "Cam-1"}
+    first = client.post("/v1/detect", files=_upload(), params=params).json()
+    assert first["incidents_logged"] == first["count"] > 0
+    assert all(d["tracker_id"] is not None for d in first["detections"])
+    for _ in range(3):
+        again = client.post("/v1/detect", files=_upload(), params=params).json()
+        assert again["incidents_logged"] == 0
 
-    for name in ("DATA_DIR", "SNAPSHOTS_DIR", "MODELS_DIR"):
-        monkeypatch.setenv(f"RESQ_{name}", str(tmp_path / name.lower()))
-    monkeypatch.setenv("RESQ_PRIVACY", "pixelate")
-    get_settings.cache_clear()
-    sys.modules.pop("resq_sense.config", None)
-    try:
-        app = AppTest.from_file(str(ROOT_DIR / "app_dashboard.py"), default_timeout=180).run()
-        assert not app.exception, app.exception
-        assert len(app.tabs) == 7
-    finally:
-        get_settings.cache_clear()
-        sys.modules.pop("resq_sense.config", None)
+    # A new stream forgets the old tracks, so the same people are logged again
+    client.post("/v1/stream/reset")
+    fresh = client.post("/v1/detect", files=_upload(), params=params).json()
+    assert fresh["incidents_logged"] == fresh["count"]
+    assert client.get("/v1/incidents/summary").json()["by_sector"] == {"Cam-1": 2 * first["count"]}
+
+
+# ---------------------------------------------------------------- console
+
+
+def test_console_page_is_served_with_strict_csp(client):
+    response = client.get("/", headers={"X-API-Key": ""})
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert "Mission Console" in response.text
+    csp = response.headers["content-security-policy"]
+    assert "script-src 'self'" in csp and "frame-ancestors 'none'" in csp
+
+
+@pytest.mark.parametrize(
+    ("path", "kind"),
+    [
+        ("/console/console.css", "text/css"),
+        ("/console/console.js", "javascript"),
+        ("/console/favicon.svg", "image/svg+xml"),
+        ("/console/fonts/barlow-500.woff2", "font/woff2"),
+    ],
+)
+def test_console_assets_are_public(client, path, kind):
+    response = client.get(path, headers={"X-API-Key": ""})
+    assert response.status_code == 200
+    assert kind in response.headers["content-type"]
+
+
+def test_console_references_only_shipped_assets(client):
+    html = client.get("/").text
+    css = client.get("/console/console.css").text
+    for ref in re.findall(r'(?:href|src)="(/console/[^"]+)"', html) + [
+        "/console/" + u for u in re.findall(r'url\("([^"]+)"\)', css)
+    ]:
+        assert client.get(ref).status_code == 200, ref
+
+
+def test_health_reports_console_facts(client):
+    body = client.get("/health").json()
+    assert body["auth_required"] is True
+    assert body["max_upload_mb"] == 15

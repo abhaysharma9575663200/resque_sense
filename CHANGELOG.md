@@ -2,6 +2,24 @@
 
 This project follows [Semantic Versioning](https://semver.org/). Dates are YYYY-MM-DD.
 
+## [0.3.0] - 2026-12-11
+
+### Added
+- Mission console served by `resq serve` at `/`: incident queue, sensor view (image upload
+  or live browser camera with detection boxes), incident detail with snapshot, analytics
+  (priority mix, incidents over time, by sector, by confidence, incident log) and a system view.
+  Plain HTML/CSS/JS with bundled Barlow and JetBrains Mono fonts (SIL OFL), so it runs
+  offline with no build step. Served with a strict content security policy.
+- `POST /v1/detect?track=true` keeps track IDs across frames of one video stream, so each
+  person is logged once; `POST /v1/stream/reset` starts a new stream.
+- `/health` reports whether an API key is required, alerts, retention and the upload limit.
+- `/v1/incidents/summary` adds `by_sector`.
+- CI checks that the console JavaScript parses.
+
+### Removed
+- Streamlit dashboard (`app_dashboard.py`), its `ui` extra, `requirements.txt` and
+  `resq_sense/config.py`. The console replaces them.
+
 ## [0.2.0] - 2026-12-11
 
 ### Added
