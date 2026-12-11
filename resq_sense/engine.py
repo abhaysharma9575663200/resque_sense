@@ -1,258 +1,246 @@
+"""YOLO person detector with optional tiled inference and built-in trackers."""
 
+from __future__ import annotations
+
+import logging
+import threading
 import time
+from collections.abc import Iterable
+
 import cv2
 import numpy as np
-
 from ultralytics import YOLO
+
+from .schemas import PRIORITY_RANK, Detection
+from .settings import Settings, get_settings
+from .tiling import predict_tiled
 from .triage import assess_posture
 
-# 1 = most urgent. The apps sort and count detections by this rank.
-PRIORITY_RANK = {"CRITICAL": 1, "WARNING": 2, "AMBULATORY": 3}
+log = logging.getLogger(__name__)
+
+PERSON_CLASS = 0
+
+HUD_COLORS = {
+    "CRITICAL": (48, 59, 255),
+    "WARNING": (0, 149, 255),
+    "AMBULATORY": (52, 199, 52),
+}
+
+
+def _check_threshold(name: str, value: float) -> float:
+    value = float(value)
+    if not 0.0 <= value <= 1.0:
+        raise ValueError(f"{name} must be between 0 and 1")
+    return value
+
+
+def _check_frame(frame: np.ndarray) -> None:
+    if frame is None:
+        raise ValueError("Input frame is empty")
+    if not isinstance(frame, np.ndarray):
+        raise TypeError("Frame must be a NumPy array")
+    if frame.size == 0:
+        raise ValueError("Input frame contains no image data")
+    if frame.ndim != 3 or frame.shape[2] != 3:
+        raise ValueError("Expected a three-channel BGR image")
 
 
 class ResQSenseEngine:
-    """
-    YOLO-based human detection engine.
+    """Detects people in BGR frames.
 
-    Priority labels are experimental visual heuristics,
-    NOT medically validated triage classifications.
+    Priority labels are experimental visual heuristics, NOT medically validated triage.
+    One engine is safe to share between threads: inference is serialized by a lock.
     """
 
     def __init__(
         self,
-        model_path,
-        device=None,
-        image_size=640
+        model_path: str,
+        device: str | None = None,
+        image_size: int = 640,
+        tile_size: int = 512,
+        tile_overlap: float = 0.2,
     ):
         self.model_path = str(model_path)
         self.device = device
         self.image_size = int(image_size)
-
+        self.tile_size = int(tile_size)
+        self.tile_overlap = float(tile_overlap)
         if self.image_size <= 0:
             raise ValueError("image_size must be positive")
 
         self.model = YOLO(self.model_path)
+        self._lock = threading.Lock()
+        self._reset_tracks = True
+        log.info("Loaded model %s", self.model_path)
 
-        if self.model is None:
-            raise RuntimeError(
-                f"Could not initialize YOLO model: {self.model_path}"
-            )
+    @classmethod
+    def from_settings(cls, settings: Settings | None = None) -> ResQSenseEngine:
+        s = settings or get_settings()
+        return cls(
+            s.model_path,
+            device=s.device,
+            image_size=s.image_size,
+            tile_size=s.tile_size,
+            tile_overlap=s.tile_overlap,
+        )
+
+    # ------------------------------------------------------------------ inference
+
+    def warmup(self) -> None:
+        """Run one dummy inference so the first real request is not slow."""
+        self.detect(np.zeros((self.image_size, self.image_size, 3), dtype=np.uint8))
 
     def detect(
         self,
-        frame,
-        conf_threshold=0.25,
-        iou_threshold=0.45
-    ):
-        """
-        Detect people in an image.
-
-        Returns:
-            detections: list of detection dictionaries
-            latency_ms: inference duration in milliseconds
-        """
-
+        frame: np.ndarray,
+        conf_threshold: float = 0.25,
+        iou_threshold: float = 0.45,
+        tiled: bool = False,
+    ) -> tuple[list[Detection], float]:
+        """Detect people. Returns (detections, latency in ms)."""
         start = time.perf_counter()
+        _check_frame(frame)
+        conf = _check_threshold("Confidence threshold", conf_threshold)
+        iou = _check_threshold("IoU threshold", iou_threshold)
 
-        # Validate input image
-        if frame is None:
-            raise ValueError("Input frame is empty")
+        with self._lock:
+            if tiled:
+                boxes, scores, classes = predict_tiled(
+                    self.model,
+                    frame,
+                    conf=conf,
+                    iou=iou,
+                    imgsz=self.image_size,
+                    tile=self.tile_size,
+                    overlap=self.tile_overlap,
+                    device=self.device,
+                )
+            else:
+                results = self.model.predict(source=frame, **self._predict_args(conf, iou))
+                boxes, scores, classes = self._arrays(results)
 
-        if not isinstance(frame, np.ndarray):
-            raise TypeError("Frame must be a NumPy array")
+        detections = self._to_detections(frame, boxes, scores, classes)
+        return detections, (time.perf_counter() - start) * 1000
 
-        if frame.size == 0:
-            raise ValueError("Input frame contains no image data")
+    def track(
+        self,
+        frame: np.ndarray,
+        conf_threshold: float = 0.25,
+        iou_threshold: float = 0.45,
+        tracker: str = "bytetrack",
+    ) -> tuple[list[Detection], float]:
+        """Detect and track with Ultralytics ByteTrack / BoT-SORT across calls."""
+        start = time.perf_counter()
+        _check_frame(frame)
+        conf = _check_threshold("Confidence threshold", conf_threshold)
+        iou = _check_threshold("IoU threshold", iou_threshold)
 
-        if frame.ndim != 3 or frame.shape[2] != 3:
-            raise ValueError(
-                "Expected a three-channel BGR image"
+        with self._lock:
+            persist = not self._reset_tracks
+            self._reset_tracks = False
+            results = self.model.track(
+                source=frame, persist=persist, tracker=f"{tracker}.yaml", **self._predict_args(conf, iou)
             )
+            boxes, scores, classes = self._arrays(results)
+            ids = None
+            if results and results[0].boxes is not None and results[0].boxes.id is not None:
+                ids = results[0].boxes.id.detach().cpu().numpy().astype(int)
 
-        # Validate thresholds
-        conf_threshold = float(conf_threshold)
-        iou_threshold = float(iou_threshold)
+        detections = self._to_detections(frame, boxes, scores, classes, ids)
+        return detections, (time.perf_counter() - start) * 1000
 
-        if not 0.0 <= conf_threshold <= 1.0:
-            raise ValueError(
-                "Confidence threshold must be between 0 and 1"
-            )
+    def reset_tracking(self) -> None:
+        """Start new track IDs on the next track() call (e.g. a new video)."""
+        self._reset_tracks = True
 
-        if not 0.0 <= iou_threshold <= 1.0:
-            raise ValueError(
-                "IoU threshold must be between 0 and 1"
-            )
+    # ------------------------------------------------------------------ helpers
 
-        detections = []
-
-        # Run YOLO inference
-        prediction_args = {
-            "source": frame,
-            "conf": conf_threshold,
-            "iou": iou_threshold,
-            "classes": [0],
+    def _predict_args(self, conf: float, iou: float) -> dict:
+        args = {
+            "conf": conf,
+            "iou": iou,
+            "classes": [PERSON_CLASS],
             "imgsz": self.image_size,
-            "verbose": False
+            "verbose": False,
         }
-
         if self.device is not None:
-            prediction_args["device"] = self.device
+            args["device"] = self.device
+        return args
 
-        results = self.model.predict(**prediction_args)
+    @staticmethod
+    def _arrays(results) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        if not results or results[0].boxes is None or len(results[0].boxes) == 0:
+            empty = np.zeros((0,), dtype=np.float32)
+            return np.zeros((0, 4), dtype=np.float32), empty, empty
+        boxes = results[0].boxes
+        return (
+            boxes.xyxy.detach().cpu().numpy(),
+            boxes.conf.detach().cpu().numpy(),
+            boxes.cls.detach().cpu().numpy(),
+        )
 
-        if results:
-            result = results[0]
-            boxes = result.boxes
-            names = result.names
+    def _to_detections(
+        self,
+        frame: np.ndarray,
+        boxes: np.ndarray,
+        scores: np.ndarray,
+        classes: np.ndarray,
+        ids: Iterable[int] | None = None,
+    ) -> list[Detection]:
+        height, width = frame.shape[:2]
+        names = self.model.names if isinstance(self.model.names, dict) else {}
+        id_list = list(ids) if ids is not None else [None] * len(boxes)
+        detections: list[Detection] = []
 
-            if boxes is not None:
-                for box in boxes:
+        for coords, score, cls, track_id in zip(boxes, scores, classes, id_list, strict=False):
+            if len(coords) != 4 or not np.all(np.isfinite(coords)):
+                continue
+            x1 = max(0, min(width - 1, int(coords[0])))
+            y1 = max(0, min(height - 1, int(coords[1])))
+            x2 = max(0, min(width - 1, int(coords[2])))
+            y2 = max(0, min(height - 1, int(coords[3])))
+            if x2 <= x1 or y2 <= y1:
+                continue
 
-                    # Extract bounding box
-                    coords = (
-                        box.xyxy[0]
-                        .detach()
-                        .cpu()
-                        .numpy()
-                    )
+            posture, triage = assess_posture([x1, y1, x2, y2])
+            class_id = int(cls)
+            det: Detection = {
+                "box": [x1, y1, x2, y2],
+                "confidence": float(score),
+                "class_id": class_id,
+                "class_name": names.get(class_id, str(class_id)),
+                "posture": posture,
+                "triage_level": triage,
+                "priority_rank": PRIORITY_RANK[triage],
+                "aspect_ratio": round((x2 - x1) / max(1, y2 - y1), 3),
+            }
+            if track_id is not None:
+                det["tracker_id"] = int(track_id)
+            detections.append(det)
+        return detections
 
-                    if len(coords) != 4:
-                        continue
-
-                    x1, y1, x2, y2 = map(
-                        float, coords
-                    )
-
-                    # Reject invalid coordinates
-                    if not np.all(np.isfinite(
-                        [x1, y1, x2, y2]
-                    )):
-                        continue
-
-                    height, width = frame.shape[:2]
-
-                    x1 = max(0, min(width - 1, int(x1)))
-                    y1 = max(0, min(height - 1, int(y1)))
-                    x2 = max(0, min(width - 1, int(x2)))
-                    y2 = max(0, min(height - 1, int(y2)))
-
-                    if x2 <= x1 or y2 <= y1:
-                        continue
-
-                    confidence = float(
-                        box.conf[0].detach().cpu().item()
-                    )
-
-                    class_id = int(
-                        box.cls[0].detach().cpu().item()
-                    )
-
-                    class_name = (
-                        names.get(class_id, str(class_id))
-                        if isinstance(names, dict)
-                        else str(class_id)
-                    )
-
-                    # Experimental posture heuristic
-                    posture, triage = assess_posture(
-                        [x1, y1, x2, y2]
-                    )
-
-                    box_width = x2 - x1
-                    box_height = y2 - y1
-
-                    aspect_ratio = round(
-                        box_width / max(1, box_height),
-                        3
-                    )
-
-                    detections.append({
-                        "box": [
-                            x1, y1, x2, y2
-                        ],
-                        "confidence": confidence,
-                        "class_id": class_id,
-                        "class_name": class_name,
-                        "posture": posture,
-                        "triage_level": triage,
-                        "priority_rank": PRIORITY_RANK[triage],
-                        "aspect_ratio": aspect_ratio
-                    })
-
-        latency_ms = (
-            time.perf_counter() - start
-        ) * 1000
-
-        return detections, latency_ms
+    # ------------------------------------------------------------------ drawing
 
     def draw_hud(
         self,
-        frame,
-        detections,
-        latency_ms=0.0,
-        filter_name="Normal",
-        sector_name="",
-        fps=None
-    ):
-
+        frame: np.ndarray,
+        detections: list[Detection],
+        latency_ms: float = 0.0,
+        filter_name: str = "Normal",
+        sector_name: str = "",
+        fps: float | None = None,
+    ) -> np.ndarray:
         output = frame.copy()
-
-        colors = {
-            "CRITICAL": (48, 59, 255),
-            "WARNING": (0, 149, 255),
-            "AMBULATORY": (52, 199, 52)
-        }
-
         for det in detections:
-
-            x1, y1, x2, y2 = map(
-                int, det["box"]
-            )
-
-            level = det.get(
-                "triage_level", "WARNING"
-            )
-
-            color = colors.get(
-                level, (255, 255, 0)
-            )
-
-            label = (
-                f'ID {det.get("tracker_id", "-")} '
-                f'{level} '
-                f'{det.get("confidence", 0):.2f}'
-            )
-
-            cv2.rectangle(
-                output,
-                (x1, y1),
-                (x2, y2),
-                color,
-                2
-            )
-
-            cv2.putText(
-                output,
-                label,
-                (x1, max(20, y1 - 8)),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.55,
-                color,
-                2
-            )
+            x1, y1, x2, y2 = map(int, det["box"])
+            level = det.get("triage_level", "WARNING")
+            color = HUD_COLORS.get(level, (255, 255, 0))
+            label = f"ID {det.get('tracker_id', '-')} {level} {det.get('confidence', 0):.2f}"
+            cv2.rectangle(output, (x1, y1), (x2, y2), color, 2)
+            cv2.putText(output, label, (x1, max(20, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)
 
         status = f"{sector_name} | {filter_name} | {latency_ms:.1f} ms"
         if fps is not None:
             status += f" | {fps:.1f} FPS"
-
-        cv2.putText(
-            output,
-            status,
-            (10, 25),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.6,
-            (255, 255, 255),
-            2
-        )
-
+        cv2.putText(output, status, (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
         return output

@@ -7,25 +7,26 @@ Based on: Sharma & Dixit (2025), "Human Body Detection in Disaster Environments"
 """
 
 import time
+
 import cv2
 import numpy as np
 import pandas as pd
-from PIL import Image
 import streamlit as st
+from PIL import Image
 
 from resq_sense.config import (
-    DEFAULT_MODEL_NAME,
+    AVAILABLE_FILTERS,
     DEFAULT_CONF_THRESHOLD,
     DEFAULT_IOU_THRESHOLD,
-    AVAILABLE_FILTERS,
+    DEFAULT_MODEL_NAME,
     MODELS_DIR,
     SNAPSHOTS_DIR,
-    INCIDENT_LOG_CSV,
 )
 from resq_sense.engine import ResQSenseEngine
-from resq_sense.vision_filters import apply_filter
-from resq_sense.tracker import SurvivorTracker
 from resq_sense.incident_logger import IncidentLogger
+from resq_sense.settings import get_settings
+from resq_sense.tracker import SurvivorTracker
+from resq_sense.vision_filters import apply_filter
 
 st.set_page_config(
     page_title="Human Detection in Disaster",
@@ -222,7 +223,19 @@ st.markdown(
 
 @st.cache_resource
 def get_engine(model_path: str):
-    return ResQSenseEngine(model_path=model_path)
+    s = get_settings()
+    return ResQSenseEngine(
+        model_path=model_path,
+        device=s.device,
+        image_size=s.image_size,
+        tile_size=s.tile_size,
+        tile_overlap=s.tile_overlap,
+    )
+
+
+@st.cache_resource
+def get_incident_logger():
+    return IncidentLogger(source="dashboard")
 
 
 def find_col(df: pd.DataFrame, keyword: str):
@@ -256,11 +269,14 @@ def main():
                 existing_models.append(p.name)
 
     selected_model_choice = st.sidebar.selectbox(
-        "Select Detection Model:", existing_models, index=0,
+        "Select Detection Model:",
+        existing_models,
+        index=0,
         help="Choose standard YOLO or your custom-trained disaster model.",
     )
     uploaded_model_file = st.sidebar.file_uploader(
-        "Upload Custom Model (.pt):", type=["pt"],
+        "Upload Custom Model (.pt):",
+        type=["pt"],
         help="Upload custom YOLO weights trained on disaster survivors or rubble.",
     )
 
@@ -276,21 +292,36 @@ def main():
 
     st.sidebar.subheader("2. Disaster Preprocessing")
     selected_filter = st.sidebar.selectbox(
-        "Sensor / Enhancement Mode:", AVAILABLE_FILTERS, index=0,
-        help="Simulates Thermal IR, CLAHE low-light penetration, or edge contrast.",
+        "Sensor / Enhancement Mode:",
+        AVAILABLE_FILTERS,
+        index=0,
+        help="CLAHE low-light contrast, false-colour palettes (a visual aid, not thermal data), "
+        "or edge contrast.",
+    )
+    use_tiled = st.sidebar.checkbox(
+        "Tiled detection (small / aerial people)",
+        value=get_settings().tiled,
+        help="Cuts the image into overlapping tiles so distant people are large enough to detect. "
+        "Slower; used for image and snapshot analysis.",
     )
 
     st.sidebar.markdown("---")
 
     st.sidebar.subheader("3. Sensitivity & Thresholds")
     conf_thresh = st.sidebar.slider(
-        "Confidence Threshold:", min_value=0.10, max_value=0.95,
-        value=DEFAULT_CONF_THRESHOLD, step=0.05,
+        "Confidence Threshold:",
+        min_value=0.10,
+        max_value=0.95,
+        value=DEFAULT_CONF_THRESHOLD,
+        step=0.05,
         help="Lower values detect occluded or partially buried victims.",
     )
     iou_thresh = st.sidebar.slider(
-        "IoU Threshold (NMS):", min_value=0.20, max_value=0.80,
-        value=DEFAULT_IOU_THRESHOLD, step=0.05,
+        "IoU Threshold (NMS):",
+        min_value=0.20,
+        max_value=0.80,
+        value=DEFAULT_IOU_THRESHOLD,
+        step=0.05,
     )
 
     st.sidebar.markdown("---")
@@ -306,19 +337,23 @@ def main():
         st.error(f"Failed to load AI model '{active_model_path}': {e}")
         return
 
+    # A new tracker restarts IDs at 1 on every rerun, so the logger forgets old IDs too.
     tracker = SurvivorTracker()
-    logger = IncidentLogger()
+    logger = get_incident_logger()
+    logger.reset()
 
     # ---------------- Navigation (the LAST tab is styled as the red pill) ----------------
-    tab_home, tab_live, tab_media, tab_analytics, tab_logs, tab_research, tab_mission = st.tabs([
-        "Home",
-        "Live Mission",
-        "Image Analysis",
-        "Analytics",
-        "Alerts",
-        "Research",
-        "Mission",
-    ])
+    tab_home, tab_live, tab_media, tab_analytics, tab_logs, tab_research, tab_mission = st.tabs(
+        [
+            "Home",
+            "Live Mission",
+            "Image Analysis",
+            "Analytics",
+            "Alerts",
+            "Research",
+            "Mission",
+        ]
+    )
 
     # ================= HOME =================
     with tab_home:
@@ -332,22 +367,22 @@ def main():
             <div class="feature-card">
                 <p>🚁 Drone - Live monitoring.</p>
                 <p>🧍 Human Detection - YOLO AI.</p>
-                <p>📍 GPS Tracking - Real-time.</p>
+                <p>🗂️ Incident log - SQLite + CSV export.</p>
             </div>
             <div class="grid">
             <div class="card stat"><b>3</b><span>Triage levels</span></div>
             <div class="card stat"><b>5</b><span>Vision modes</span></div>
             <div class="card stat"><b>Live</b><span>Webcam detection</span></div>
-            <div class="card stat"><b>CSV</b><span>Auditable mission log</span></div>
+            <div class="card stat"><b>API</b><span>REST + incident database</span></div>
             </div>
             <div class="section-title">What it can do</div>
             <div class="grid">
             <div class="card"><h4>Live Webcam Detection</h4><p>Run the AI model on a webcam or USB camera in real time with FPS and latency shown on screen.</p></div>
             <div class="card"><h4>Custom YOLO Models</h4><p>Use the default YOLOv8 or upload your own trained .pt weights for rubble and disaster scenes.</p></div>
             <div class="card"><h4>Posture &amp; Triage</h4><p>Body shape tells us if a person is lying, crouched or standing, so the most urgent survivors come first.</p></div>
-            <div class="card"><h4>Disaster Vision Filters</h4><p>Thermal Inferno, Ironbow, CLAHE low-light and Rubble Edge filters help in smoke, dust and darkness.</p></div>
+            <div class="card"><h4>Disaster Vision Filters</h4><p>CLAHE low-light contrast, edge contrast and false-colour palettes (a visual aid, not thermal data).</p></div>
             <div class="card"><h4>Survivor Tracking</h4><p>Every person gets a tracker ID, so the same survivor is not counted again and again.</p></div>
-            <div class="card"><h4>Incident Logger</h4><p>Snapshots and a CSV record of every detection, ready to share with the rescue team.</p></div>
+            <div class="card"><h4>Incident Logger</h4><p>Privacy-filtered snapshots and a database record of each tracked person, exportable as CSV.</p></div>
             </div>
             <div class="section-title">Triage colour code</div>
             <div class="grid">
@@ -358,7 +393,7 @@ def main():
             <div class="section-title">How it works</div>
             <div class="grid">
             <div class="card"><h4>1. Capture</h4><p>Take video from a webcam, or upload a drone or rubble photo.</p></div>
-            <div class="card"><h4>2. Enhance</h4><p>Apply a thermal or low-light filter to see people more clearly.</p></div>
+            <div class="card"><h4>2. Enhance</h4><p>Optionally apply a low-light or contrast filter.</p></div>
             <div class="card"><h4>3. Detect</h4><p>YOLO finds every human body and works out the posture.</p></div>
             <div class="card"><h4>4. Alert &amp; log</h4><p>Critical survivors raise an alert and are saved to the mission log.</p></div>
             </div>
@@ -374,7 +409,9 @@ def main():
     # ================= IMAGE ANALYSIS =================
     with tab_media:
         st.subheader("Disaster Drone / Rubble Image Analysis")
-        st.caption("Upload reconnaissance photos, drone aerial snapshots, or rubble images to inspect survivors.")
+        st.caption(
+            "Upload reconnaissance photos, drone aerial snapshots, or rubble images to inspect survivors."
+        )
 
         uploaded_img = st.file_uploader("Upload Image:", type=["jpg", "jpeg", "png", "bmp"])
         if uploaded_img is not None:
@@ -387,35 +424,47 @@ def main():
                 st.image(image, use_container_width=True)
 
             enhanced = apply_filter(frame, selected_filter)
-            detections, lat_ms = engine.detect(enhanced, conf_threshold=conf_thresh, iou_threshold=iou_thresh)
+            detections, lat_ms = engine.detect(
+                enhanced,
+                conf_threshold=conf_thresh,
+                iou_threshold=iou_thresh,
+                tiled=use_tiled,
+            )
             tracked = tracker.update(detections)
 
             for det in tracked:
                 logger.log_detection(frame, det, grid_sector=grid_sector)
 
             hud_frame = engine.draw_hud(
-                enhanced, tracked, latency_ms=lat_ms,
-                filter_name=selected_filter, sector_name=grid_sector,
+                enhanced,
+                tracked,
+                latency_ms=lat_ms,
+                filter_name=selected_filter,
+                sector_name=grid_sector,
             )
 
             with col2:
                 st.markdown(f"**AI Detection Overlay ({selected_filter})**")
                 st.image(cv2.cvtColor(hud_frame, cv2.COLOR_BGR2RGB), use_container_width=True)
 
-            st.info(f"Analysis complete: Found **{len(tracked)}** individuals with latency **{lat_ms:.1f} ms**.")
+            st.info(
+                f"Analysis complete: Found **{len(tracked)}** individuals with latency **{lat_ms:.1f} ms**."
+            )
 
             if len(tracked) > 0:
                 st.markdown("#### Detected Survivor Breakdown")
                 det_records = []
                 for det in tracked:
-                    det_records.append({
-                        "Tracker ID": f"ID #{det.get('tracker_id', 'N/A')}",
-                        "Triage Level": det["triage_level"],
-                        "Posture": det["posture"],
-                        "Confidence": f"{det['confidence'] * 100:.1f}%",
-                        "Aspect Ratio (W/H)": det["aspect_ratio"],
-                        "Box (x1, y1, x2, y2)": str(det["box"]),
-                    })
+                    det_records.append(
+                        {
+                            "Tracker ID": f"ID #{det.get('tracker_id', 'N/A')}",
+                            "Triage Level": det["triage_level"],
+                            "Posture": det["posture"],
+                            "Confidence": f"{det['confidence'] * 100:.1f}%",
+                            "Aspect Ratio (W/H)": det["aspect_ratio"],
+                            "Box (x1, y1, x2, y2)": str(det["box"]),
+                        }
+                    )
                 st.dataframe(pd.DataFrame(det_records), use_container_width=True)
 
     # ================= ANALYTICS =================
@@ -423,10 +472,7 @@ def main():
         st.subheader("Mission Analytics")
         st.caption("Summary of everything logged by live streams and image analysis.")
 
-        if INCIDENT_LOG_CSV.exists():
-            df = pd.read_csv(INCIDENT_LOG_CSV)
-        else:
-            df = pd.DataFrame()
+        df = logger.store.dataframe()
 
         if df.empty:
             st.info("No detections logged yet. Run a live stream or analyse an image to see analytics here.")
@@ -466,21 +512,17 @@ def main():
             if st.button("Refresh Logs"):
                 st.rerun()
 
-        if INCIDENT_LOG_CSV.exists():
-            df = pd.read_csv(INCIDENT_LOG_CSV)
-            if not df.empty:
-                st.dataframe(df.tail(50), use_container_width=True)
-                csv_bytes = df.to_csv(index=False).encode("utf-8")
-                st.download_button(
-                    label="Download Mission Log (CSV)",
-                    data=csv_bytes,
-                    file_name=f"resq_sense_mission_log_{int(time.time())}.csv",
-                    mime="text/csv",
-                )
-            else:
-                st.info("Log is currently empty. Run live webcam or image analysis to log survivor detections.")
+        df = logger.store.dataframe()
+        if not df.empty:
+            st.dataframe(df.tail(50), use_container_width=True)
+            st.download_button(
+                label="Download Mission Log (CSV)",
+                data=logger.store.to_csv().encode("utf-8"),
+                file_name=f"resq_sense_mission_log_{int(time.time())}.csv",
+                mime="text/csv",
+            )
         else:
-            st.info("No mission log file created yet.")
+            st.info("Log is currently empty. Run live webcam or image analysis to log survivor detections.")
 
         st.markdown("#### Recent Snapshot Evidence Gallery")
         recent_crops = list(SNAPSHOTS_DIR.glob("*.jpg"))
@@ -509,13 +551,13 @@ def main():
                - Trapped victims under rubble are frequently in a horizontal / prone posture.
                - The system evaluates bounding box geometry to flag **Lying/Trapped** survivors as highest triage priority (`CRITICAL / RED`).
             2. **Adverse Environmental Visibility (Ponzini et al. 2025, Kalyan et al. 2024)**:
-               - Darkness, smoke, and dust are addressed via **Simulated Thermal (Inferno & Ironbow)** and **CLAHE Lightness Equalization**.
+               - Low light is addressed with **CLAHE lightness equalization**. The **false-colour (Inferno / Ironbow)** views only recolour brightness; they are not thermal imaging.
             3. **Real-time Edge Efficiency**:
-               - Optimized stream processing capable of running at high FPS on portable edge devices and field rescue laptops.
+               - Measured speeds for CPU, tiled and ONNX inference are in the README benchmark table (`resq benchmark`).
             4. **Risk Communication Principles**:
                - **Accuracy & Timeliness**: Instantaneous detection and visual alerting.
                - **Clarity & Simplicity**: Plain, color-coded triage indicators without complex terminology.
-               - **Transparency**: Auditable snapshot logging with coordinates and timestamps.
+               - **Transparency**: Auditable incident log (box coordinates, timestamps, privacy-filtered snapshots).
             """
         )
 
@@ -549,7 +591,9 @@ def main():
             cam_index = ctrl2.selectbox(
                 "Select Camera Device:",
                 options=[0, 1, 2],
-                format_func=lambda x: f"Camera {x} (Built-in Webcam)" if x == 0 else f"Camera {x} (External USB Camera)",
+                format_func=lambda x: (
+                    f"Camera {x} (Built-in Webcam)" if x == 0 else f"Camera {x} (External USB Camera)"
+                ),
                 index=0,
             )
             run_btn = ctrl3.toggle("START LIVE STREAM", value=False)
@@ -605,7 +649,9 @@ def main():
 
                             enhanced = apply_filter(frame, selected_filter)
                             detections, lat_ms = engine.detect(
-                                enhanced, conf_threshold=conf_thresh, iou_threshold=iou_thresh,
+                                enhanced,
+                                conf_threshold=conf_thresh,
+                                iou_threshold=iou_thresh,
                             )
                             tracked = tracker.update(detections)
 
@@ -613,8 +659,12 @@ def main():
                                 logger.log_detection(frame, det, grid_sector=grid_sector)
 
                             hud_frame = engine.draw_hud(
-                                enhanced, tracked, fps=fps_val, latency_ms=lat_ms,
-                                filter_name=selected_filter, sector_name=grid_sector,
+                                enhanced,
+                                tracked,
+                                fps=fps_val,
+                                latency_ms=lat_ms,
+                                filter_name=selected_filter,
+                                sector_name=grid_sector,
                             )
 
                             rgb_frame = cv2.cvtColor(hud_frame, cv2.COLOR_BGR2RGB)
@@ -661,15 +711,23 @@ def main():
                 frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
 
                 enhanced = apply_filter(frame, selected_filter)
-                detections, lat_ms = engine.detect(enhanced, conf_threshold=conf_thresh, iou_threshold=iou_thresh)
+                detections, lat_ms = engine.detect(
+                    enhanced,
+                    conf_threshold=conf_thresh,
+                    iou_threshold=iou_thresh,
+                    tiled=use_tiled,
+                )
                 tracked = tracker.update(detections)
 
                 for det in tracked:
                     logger.log_detection(frame, det, grid_sector=grid_sector)
 
                 hud_frame = engine.draw_hud(
-                    enhanced, tracked, latency_ms=lat_ms,
-                    filter_name=selected_filter, sector_name=grid_sector,
+                    enhanced,
+                    tracked,
+                    latency_ms=lat_ms,
+                    filter_name=selected_filter,
+                    sector_name=grid_sector,
                 )
                 feed_placeholder.image(cv2.cvtColor(hud_frame, cv2.COLOR_BGR2RGB), use_container_width=True)
                 st.success(f"Detected {len(tracked)} survivor(s) in {lat_ms:.1f}ms.")

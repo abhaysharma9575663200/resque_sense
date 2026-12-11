@@ -1,106 +1,182 @@
-# ResQ_sense
+# ResQ Sense
 
-Person detection for search-and-rescue imagery. Built with YOLOv8 and OpenCV, with a live
-webcam HUD and a Streamlit dashboard.
+[![CI](https://github.com/abhaysharma9575663200/resque_sense/actions/workflows/ci.yml/badge.svg)](https://github.com/abhaysharma9575663200/resque_sense/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue)
+![License](https://img.shields.io/badge/license-AGPL--3.0-green)
 
-> **Status: prototype.** It uses the stock COCO-pretrained YOLOv8n model (person class
-> only). It has not yet been trained or evaluated on disaster imagery. The priority labels
-> are a heuristic based on bounding-box shape, not medical triage. A human must verify
-> every output before it informs a rescue decision.
+Person detection and incident pipeline for search-and-rescue imagery. It provides a detection
+engine, a REST API, an incident database with webhook alerts, a live video HUD and a
+Streamlit dashboard, all built on one shared pipeline.
 
-## What it does
+> **Status: v0.2, prototype model.** The detector is the stock COCO-pretrained YOLOv8n,
+> not yet trained or evaluated on disaster imagery ([model card](MODEL_CARD.md)). Priority
+> labels are a box-shape heuristic, not medical triage. A person must verify every output.
 
-| Component | How it works |
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Sources
+        CAM[Webcam / video / RTSP]
+        IMG[Image upload]
+    end
+    subgraph Core["resq_sense (library)"]
+        F[View filter] --> D[Detector<br/>YOLOv8, plain or tiled]
+        D --> T[Tracker<br/>IoU / ByteTrack / BoT-SORT]
+        T --> P[Posture heuristic]
+        P --> L[Incident logger]
+        L --> PR[Privacy filter<br/>face blur]
+        L --> DB[(SQLite)]
+        L --> W[Webhook alerts]
+    end
+    CAM --> LIVE[resq live]
+    CAM --> DASH[Streamlit dashboard]
+    IMG --> API[FastAPI service]
+    IMG --> DASH
+    LIVE & DASH & API --> F
+    API --> DB
+```
+
+## Features
+
+| Area | What it does |
 |---|---|
-| Detection | Ultralytics YOLOv8n pretrained on COCO, filtered to class 0 (person). Any custom `.pt` model can be swapped in. |
-| Priority heuristic | Bounding-box width ÷ height: **≥ 1.20 → CRITICAL** (lying / horizontal), **≥ 0.75 → WARNING** (crouched / partial), otherwise **AMBULATORY** (standing). |
-| View filters | CLAHE low-light contrast; false-colour Inferno / Ironbow colour maps on grayscale (a visual aid only, **not** thermal data); Canny edge contrast. |
-| Tracking | IoU matching between frames gives each person a temporary ID. |
-| Incident log | One crop plus one CSV row per tracked person, logged again only if their priority changes. Saved to `snapshots/` and `data/incident_log.csv`. |
+| Detection | YOLOv8 (any Ultralytics `.pt` or exported model), person class only. |
+| Tiled inference | Cuts large or aerial images into overlapping tiles so distant people are detectable, then merges results with NMS. |
+| Tracking | IoU tracker, or Ultralytics ByteTrack / BoT-SORT (`RESQ_TRACKER`). |
+| Priority | Width ÷ height: ≥ 1.20 CRITICAL (lying), ≥ 0.75 WARNING (crouched), otherwise AMBULATORY. |
+| Incident log | One row per tracked person (again if their priority changes), in SQLite with CSV export and retention purge. |
+| Privacy | Saved crops get faces blurred (OpenCV YuNet). If the face model is missing, the whole crop is pixelated. |
+| Alerts | JSON webhook for new incidents at or above a chosen level, sent in the background. |
+| Interfaces | REST API, `resq` CLI, OpenCV live HUD, Streamlit dashboard. |
+| View filters | CLAHE low-light, edge contrast, false-colour palettes (a visual aid, not thermal data). |
 
 ## Quick start
 
 ```bash
-pip install -r requirements.txt
+git clone https://github.com/abhaysharma9575663200/resque_sense.git
+cd resque_sense
+pip install -e ".[api,ui]"        # add ,dev for tests and linting
 ```
 
-The default model, `yolov8n.pt`, downloads automatically on first run.
-
-**Live webcam HUD (OpenCV window)**
+The default weights (`yolov8n.pt`) and the face model download on first use.
 
 ```bash
-python app_live.py
-python app_live.py --source 0 --model yolov8n.pt --conf 0.35 --sector Sector-Bravo-2
-python app_live.py --source footage.mp4 --record out.mp4
+resq detect tests/test_image.jpg --tiled --out annotated.jpg   # one image
+resq live --source 0                                           # webcam HUD (T: filters, S: save, Q: quit)
+resq live --source rtsp://camera/stream --headless --record out.mp4
+resq serve                                                     # API on http://127.0.0.1:8000 (docs at /docs)
+streamlit run app_dashboard.py                                 # dashboard
+resq benchmark --tiled                                         # latency table
 ```
 
-| Key | Action |
-|---|---|
-| `T` | Cycle view filters |
-| `S` | Save a snapshot of the current frame |
-| `+` / `-` | Raise / lower the confidence threshold |
-| `Q` / `Esc` | Quit |
+## REST API
 
-**Streamlit dashboard**
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/health` | Status, version, model, tracker (no auth) |
+| POST | `/v1/detect` | Detect people in an uploaded image; `?tiled=`, `?filter=`, `?conf=`, `?log=true` to store incidents, `?annotate=true` for a JPEG |
+| GET | `/v1/incidents` | List incidents, newest first; `?level=`, `?sector=`, `?since=`, `?limit=`, `?offset=` |
+| GET | `/v1/incidents/summary` | Totals by priority level |
+| GET | `/v1/incidents/export.csv` | Full log as CSV |
+| GET | `/v1/incidents/{id}` | One incident |
+| GET | `/v1/incidents/{id}/snapshot` | Its privacy-filtered crop |
+| GET | `/v1/models` | Active and custom models, available filters |
 
 ```bash
-streamlit run app_dashboard.py
+curl -F "file=@tests/test_image.jpg" "http://127.0.0.1:8000/v1/detect?tiled=true&log=true&sector=Bravo-2"
+curl "http://127.0.0.1:8000/v1/incidents?level=CRITICAL"
 ```
 
-Features: live webcam, photo upload, camera snapshot, custom model upload, analytics,
-incident log with CSV export. `app_dashboard_redesigned.py` is an alternative layout of
-the same features.
+When `RESQ_API_KEY` is set, every `/v1/*` call needs the header `X-API-Key`.
 
-## Tests
+## Configuration
+
+All settings come from environment variables or a `.env` file. See [`.env.example`](.env.example)
+for the full list. The main ones:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `RESQ_MODEL_PATH` | `yolov8n.pt` | Weights or exported model |
+| `RESQ_DEVICE` | auto | `cpu`, `0` (GPU) … |
+| `RESQ_TILED` / `RESQ_TILE_SIZE` | `false` / `512` | Sliced inference |
+| `RESQ_TRACKER` | `iou` | `iou`, `bytetrack`, `botsort` |
+| `RESQ_PRIVACY` | `blur_faces` | `blur_faces`, `pixelate`, `off` |
+| `RESQ_ALERT_WEBHOOK_URL` | none | Where to POST alerts |
+| `RESQ_RETENTION_DAYS` | `30` | Delete older incidents and crops (0 = keep) |
+| `RESQ_API_KEY` | none | Require `X-API-Key` on `/v1/*` |
+
+## Docker
 
 ```bash
-python test_triage.py              # priority heuristic
-python test_tracker.py             # ID kept across frames
-python test_incident_logger.py     # CSV row, crop, one log per tracked person
-python test_backend_integration.py # detect -> track -> triage on test_image.jpg
+docker build -t resq-sense .
+docker run -p 8000:8000 -v resq-data:/data resq-sense
 ```
+
+The image is CPU-only, runs as a non-root user, has the weights baked in, logs JSON and has
+a health check.
+
+## Benchmarks
+
+`resq benchmark --tiled --onnx --runs 20` with `RESQ_TILE_SIZE=256`, on an AMD Ryzen laptop CPU.
+Input: `tests/test_image.jpg`, a 520×384 aerial photo of a crowd of about 100 people.
+
+| Variant | People found | Mean ms | p95 ms | FPS |
+|---|---|---|---|---|
+| PyTorch, plain | 1 | 37.9 | 43.7 | 26.4 |
+| PyTorch, tiled (256 px) | **45** | 347.4 | 380.8 | 2.9 |
+| ONNX Runtime, plain | 1 | 45.2 | 59.2 | 22.1 |
+
+Tiling trades speed for recall on small people. ONNX Runtime was not faster than PyTorch on this CPU.
+
+## Development
+
+```bash
+pip install -e ".[api,ui,dev]"
+pytest -m "not model"     # 36 fast tests, no weights needed
+pytest -m model           # 18 tests with the real model, API and dashboard
+ruff check . && ruff format --check .
+pre-commit install        # hooks: ruff, large files, no weights or PDFs
+```
+
+CI runs lint, both test sets on Python 3.11 and 3.12, and a Docker build on every push.
 
 ## Project layout
 
 ```
 resq_sense/
-  config.py           paths, thresholds, filter names
-  engine.py           YOLO wrapper: detect() and draw_hud()
-  triage.py           box-shape priority heuristic
+  settings.py         typed settings (RESQ_* env vars)
+  engine.py           YOLO wrapper: detect, tiled detect, track, HUD
+  tiling.py           tile windows + merged NMS
   tracker.py          IoU tracker
-  vision_filters.py   CLAHE, false-colour, edge filters
-  incident_logger.py  crops + CSV log
-app_live.py           OpenCV live HUD
+  triage.py           posture heuristic
+  pipeline.py         filter -> detect -> track -> log -> alert
+  incident_logger.py  crops + rows + alerts, once per tracked person
+  storage.py          SQLite incident store
+  privacy.py          face blur / pixelate
+  alerts.py           webhook alerts
+  api.py              FastAPI service
+  cli.py              `resq` command
+  live.py             OpenCV live HUD
 app_dashboard.py      Streamlit dashboard
-models/               custom weights (not committed)
+app_live.py           wrapper for `resq live`
+tests/                pytest suite and test image
 ```
 
-## Known limitations
+## Limitations
 
-- **Aerial views:** the stock model misses most people in aerial shots. On
-  `test_image.jpg`, an aerial crowd of about 100 people, it detects 1 at default settings.
-- **No accuracy numbers:** there are no precision or recall figures on disaster or
-  search-and-rescue data yet.
-- **Shape heuristic:** box shape cannot tell a lying person from someone seen at an angle
-  or from above, and occlusion changes the box.
-- **Speed:** CPU and GPU frame rates have not been benchmarked.
+- **Not evaluated:** no precision or recall figures on disaster data yet; the detector is not fine-tuned.
+- **Posture heuristic:** box shape cannot tell a lying person from one seen at an angle or from above.
+- **No GPS or map output** yet.
+- **Test image:** `tests/test_image.jpg` is a crowd photo of unknown origin, kept only as a test
+  fixture. It should be replaced with an image with a known licence.
+
+## Licence
+
+AGPL-3.0 ([LICENSE](LICENSE)), matching the Ultralytics YOLO library and weights it builds on.
 
 ## Research basis
-
-The design follows the framework review in:
 
 > Vivek Sharma & Manish Dixit, "Human Body Detection in Disaster Environments: A Review of
 > Framework Design and Development Strategies," *Journal of Global Research in Electronics
 > and Communication (JGREC)*, 1(9), 01–06, September 2025.
-
-```bibtex
-@article{sharma2025human,
-  title={Human Body Detection in Disaster Environments: A Review of Framework Design and Development Strategies},
-  author={Sharma, Vivek and Dixit, Manish},
-  journal={Journal of Global Research in Electronics and Communication},
-  volume={1},
-  number={9},
-  pages={01--06},
-  year={2025}
-}
-```

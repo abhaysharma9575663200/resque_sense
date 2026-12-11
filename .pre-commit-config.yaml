@@ -1,0 +1,29 @@
+# Install once:  pipx install pre-commit  &&  pre-commit install
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-added-large-files
+        args: ["--maxkb=1000"]
+      - id: check-merge-conflict
+      - id: check-toml
+      - id: check-yaml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+        exclude: ^app_dashboard\.py$ # markdown line breaks
+      - id: detect-private-key
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.7
+    hooks:
+      - id: ruff
+        args: ["--fix"]
+      - id: ruff-format
+
+  - repo: local
+    hooks:
+      - id: no-weights-or-documents
+        name: block model weights, archives and PDFs
+        entry: Model weights, archives and PDFs do not belong in git (see .gitignore)
+        language: fail
+        files: \.(pt|pth|onnx|zip|pdf|bak)$

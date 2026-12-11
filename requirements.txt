@@ -1,6 +1,11 @@
-ultralytics>=8.2.0
-opencv-python-headless
-streamlit>=1.30.0
-numpy>=1.24.0
-pillow>=9.5.0
-pandas>=2.0.0
+# Runtime + dashboard dependencies, for hosts that read requirements.txt (e.g. Streamlit Cloud).
+# For development use:  pip install -e ".[api,ui,dev]"   (see pyproject.toml)
+ultralytics>=8.3,<9
+opencv-python-headless>=4.8
+numpy>=1.24
+pydantic>=2.6
+pydantic-settings>=2.2
+lap>=0.5.12
+streamlit>=1.30
+pandas>=2.0
+pillow>=9.5

@@ -1,0 +1,64 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "resq-sense"
+version = "0.2.0"
+description = "Person detection and incident pipeline for search-and-rescue imagery"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
+authors = [{ name = "Abhay Sharma" }]
+keywords = ["search-and-rescue", "disaster", "yolo", "computer-vision", "fastapi"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Image Recognition",
+]
+dependencies = [
+    "ultralytics>=8.3,<9",
+    "opencv-python-headless>=4.8",
+    "numpy>=1.24",
+    "pydantic>=2.6",
+    "pydantic-settings>=2.2",
+    "lap>=0.5.12",
+]
+
+[project.optional-dependencies]
+api = ["fastapi>=0.110", "uvicorn[standard]>=0.29", "python-multipart>=0.0.9"]
+ui = ["streamlit>=1.30", "pandas>=2.0", "pillow>=9.5"]
+export = ["onnx>=1.15", "onnxruntime>=1.17"]
+dev = ["pytest>=8", "ruff>=0.5", "httpx>=0.27"]
+
+[project.scripts]
+resq = "resq_sense.cli:main"
+
+[project.urls]
+Repository = "https://github.com/abhaysharma9575663200/resque_sense"
+
+[tool.setuptools.packages.find]
+include = ["resq_sense*"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "N"]
+ignore = ["S101"]  # assert is fine in tests
+
+[tool.ruff.lint.per-file-ignores]
+"app_dashboard.py" = ["E501", "W291"]  # long inline HTML/CSS; markdown line breaks
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.File", "fastapi.Header", "fastapi.Query"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["resq_sense"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
+markers = ["model: runs the real YOLO model (downloads yolov8n.pt on first run)"]
+addopts = "-ra"

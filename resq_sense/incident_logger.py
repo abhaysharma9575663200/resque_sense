@@ -1,21 +1,51 @@
-import csv
-from datetime import datetime, timezone
-from pathlib import Path
+"""Turns detections into stored incidents: privacy-filtered crop + database row + alert."""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import UTC, datetime
+
 import cv2
-from .config import INCIDENT_LOG_CSV, SNAPSHOTS_DIR
+import numpy as np
+
+from .alerts import WebhookAlerter
+from .privacy import Anonymizer
+from .settings import Settings, get_settings
+from .storage import IncidentStore
+
+log = logging.getLogger(__name__)
+
 
 class IncidentLogger:
-    def __init__(self):
-        self.csv_path = INCIDENT_LOG_CSV
-        self.snapshots_dir = SNAPSHOTS_DIR
-        self.csv_path.parent.mkdir(parents=True, exist_ok=True)
-        self.snapshots_dir.mkdir(parents=True, exist_ok=True)
-        # tracker_id -> triage level already logged, so a tracked person is logged
-        # once (and again only if their level changes), not on every frame
-        self._logged = {}
+    """Logs each tracked person once, and again only if their priority changes."""
 
-    def log_detection(self, frame, detection, grid_sector="Unspecified"):
-        """Save a crop and a CSV row. Returns the row, or None if already logged."""
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        *,
+        store: IncidentStore | None = None,
+        anonymizer: Anonymizer | None = None,
+        alerter: WebhookAlerter | None = None,
+        source: str = "app",
+    ):
+        s = settings or get_settings()
+        s.ensure_dirs()
+        self.store = store or IncidentStore(s.db_path, s.snapshots_dir)
+        self.snapshots_dir = self.store.snapshots_dir
+        self.anonymizer = anonymizer or Anonymizer(s.privacy, s.models_dir)
+        self.alerter = alerter or WebhookAlerter(s.alert_webhook_url, s.alert_min_level)
+        self.source = source
+        self._logged: dict[int, str] = {}
+
+    def reset(self) -> None:
+        """Forget which tracks were logged (call when tracking restarts)."""
+        self._logged.clear()
+
+    def log_detection(
+        self, frame: np.ndarray, detection: dict, grid_sector: str = "Unspecified"
+    ) -> dict | None:
+        """Store the detection. Returns the incident, or None if this track was already logged."""
         track_id = detection.get("tracker_id")
         level = detection.get("triage_level")
         if track_id is not None:
@@ -23,31 +53,29 @@ class IncidentLogger:
                 return None
             self._logged[track_id] = level
 
-        now = datetime.now(timezone.utc).astimezone()
-        stamp = now.strftime("%Y%m%d_%H%M%S_%f")
-        x1, y1, x2, y2 = map(int, detection["box"])
+        now = datetime.now(UTC)
+        x1, y1, x2, y2 = (int(v) for v in detection["box"])
         height, width = frame.shape[:2]
         x1, x2 = max(0, x1), min(width, x2)
         y1, y2 = max(0, y1), min(height, y2)
         crop = frame[y1:y2, x1:x2]
-        snapshot_path = self.snapshots_dir / f"survivor_{stamp}.jpg"
-        if crop.size:
-            cv2.imwrite(str(snapshot_path), crop)
 
-        row = {
+        snapshot = None
+        if crop.size:
+            snapshot = f"{now:%Y%m%d_%H%M%S}_{uuid.uuid4().hex[:8]}.jpg"
+            cv2.imwrite(str(self.snapshots_dir / snapshot), self.anonymizer.apply(crop))
+
+        incident = {
             "timestamp": now.isoformat(timespec="seconds"),
             "sector": grid_sector,
-            "tracker_id": detection.get("tracker_id", ""),
-            "triage_level": detection.get("triage_level", ""),
+            "source": self.source,
+            "tracker_id": track_id,
+            "triage_level": level,
             "posture": detection.get("posture", ""),
-            "confidence": detection.get("confidence", ""),
-            "box": str(detection.get("box", "")),
-            "snapshot": str(snapshot_path) if crop.size else "",
+            "confidence": round(float(detection.get("confidence", 0.0)), 4),
+            "box": [x1, y1, x2, y2],
+            "snapshot": snapshot,
         }
-        write_header = not self.csv_path.exists() or self.csv_path.stat().st_size == 0
-        with self.csv_path.open("a", newline="", encoding="utf-8") as handle:
-            writer = csv.DictWriter(handle, fieldnames=list(row))
-            if write_header:
-                writer.writeheader()
-            writer.writerow(row)
-        return row
+        incident["id"] = self.store.add(incident)
+        self.alerter.notify(incident)
+        return incident

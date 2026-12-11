@@ -4,10 +4,11 @@ for testing ResQ_sense offline without a physical camera or disaster site.
 """
 
 from pathlib import Path
+
 import cv2
 import numpy as np
 
-OUTPUT_DIR = Path(__file__).resolve().parent / "samples"
+OUTPUT_DIR = Path(__file__).resolve().parent.parent / "samples"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 

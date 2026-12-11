@@ -1,27 +1,34 @@
-from pathlib import Path
+"""Constants used by the apps. Values come from Settings (environment variables RESQ_*)."""
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
-DEFAULT_MODEL_NAME = str(ROOT_DIR / "yolov8n.pt")
-DEFAULT_CONF_THRESHOLD = 0.25
-DEFAULT_IOU_THRESHOLD = 0.45
+from .settings import ROOT_DIR, get_settings
+from .vision_filters import AVAILABLE_FILTERS, FILTER_NORMAL
 
-FILTER_NORMAL = "Normal"
-AVAILABLE_FILTERS = [
-    FILTER_NORMAL,
-    "CLAHE Low-Light",
-    "Thermal Inferno",
-    "Thermal Ironbow",
-    "Edge Contrast",
-]
+_settings = get_settings()
+_settings.ensure_dirs()
 
-MODELS_DIR = ROOT_DIR / "models"
-SNAPSHOTS_DIR = ROOT_DIR / "snapshots"
-DATA_DIR = ROOT_DIR / "data"
-INCIDENT_LOG_CSV = DATA_DIR / "incident_log.csv"
+DEFAULT_MODEL_NAME = _settings.model_path
+DEFAULT_CONF_THRESHOLD = _settings.conf_threshold
+DEFAULT_IOU_THRESHOLD = _settings.iou_threshold
+
+MODELS_DIR = _settings.models_dir
+SNAPSHOTS_DIR = _settings.snapshots_dir
+DATA_DIR = _settings.data_dir
 
 COLOR_CRITICAL_HEX = "#ff3b30"
 COLOR_WARNING_HEX = "#ff9500"
 COLOR_AMBULATORY_HEX = "#34c759"
 
-for directory in (MODELS_DIR, SNAPSHOTS_DIR, DATA_DIR):
-    directory.mkdir(parents=True, exist_ok=True)
+__all__ = [
+    "AVAILABLE_FILTERS",
+    "COLOR_AMBULATORY_HEX",
+    "COLOR_CRITICAL_HEX",
+    "COLOR_WARNING_HEX",
+    "DATA_DIR",
+    "DEFAULT_CONF_THRESHOLD",
+    "DEFAULT_IOU_THRESHOLD",
+    "DEFAULT_MODEL_NAME",
+    "FILTER_NORMAL",
+    "MODELS_DIR",
+    "ROOT_DIR",
+    "SNAPSHOTS_DIR",
+]
