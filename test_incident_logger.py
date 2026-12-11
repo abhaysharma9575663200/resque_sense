@@ -74,6 +74,16 @@ with tempfile.TemporaryDirectory() as temp_dir:
         assert saved_image is not None
         assert saved_image.shape[:2] == (250, 150)
 
+        # The same tracked person in the next frame must not be logged again.
+        assert logger.log_detection(frame, detection, grid_sector="Sector A") is None
+
+        # A change of triage level for that person is logged.
+        changed = dict(detection, triage_level="WARNING", posture="Crouched / Partial")
+        assert logger.log_detection(frame, changed, grid_sector="Sector A") is not None
+
+        with csv_path.open("r", encoding="utf-8") as file:
+            assert len(list(csv.DictReader(file))) == 2
+
         print("\nSUCCESS: Incident logging test passed.")
         print("CSV logging: OK")
         print("Evidence snapshot: OK")

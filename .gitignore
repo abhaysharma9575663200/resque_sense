@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Model weights: Ultralytics downloads yolov8n.pt on first run
+*.pt
+*.pth
+*.onnx
+models/*
+!models/README.md
+
+# Runtime output (crops of people, logs, exports)
+snapshots/
+outputs/
+samples/
+data/
+logs/
+*.csv
+
+# Archives, backups, documents
+*.zip
+*.bak
+*.pdf
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

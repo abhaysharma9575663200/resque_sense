@@ -6,6 +6,9 @@ import numpy as np
 from ultralytics import YOLO
 from .triage import assess_posture
 
+# 1 = most urgent. The apps sort and count detections by this rank.
+PRIORITY_RANK = {"CRITICAL": 1, "WARNING": 2, "AMBULATORY": 3}
+
 
 class ResQSenseEngine:
     """
@@ -172,6 +175,7 @@ class ResQSenseEngine:
                         "class_name": class_name,
                         "posture": posture,
                         "triage_level": triage,
+                        "priority_rank": PRIORITY_RANK[triage],
                         "aspect_ratio": aspect_ratio
                     })
 
@@ -187,7 +191,8 @@ class ResQSenseEngine:
         detections,
         latency_ms=0.0,
         filter_name="Normal",
-        sector_name=""
+        sector_name="",
+        fps=None
     ):
 
         output = frame.copy()
@@ -236,10 +241,13 @@ class ResQSenseEngine:
                 2
             )
 
+        status = f"{sector_name} | {filter_name} | {latency_ms:.1f} ms"
+        if fps is not None:
+            status += f" | {fps:.1f} FPS"
+
         cv2.putText(
             output,
-            f"{sector_name} | {filter_name} | "
-            f"{latency_ms:.1f} ms",
+            status,
             (10, 25),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.6,

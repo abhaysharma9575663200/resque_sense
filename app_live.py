@@ -3,7 +3,7 @@ ResQ_sense: Live Webcam Tactical HUD Runner (High-Performance Native Mode).
 Provides zero-latency real-time video stream analysis from webcam or video source.
 
 Keyboard Controls:
-  [T]       - Cycle Disaster Vision Filters (Normal, Thermal Inferno, Ironbow, CLAHE, Rubble Edge)
+  [T]       - Cycle view filters (Normal, CLAHE Low-Light, False-colour Inferno/Ironbow, Edge Contrast)
   [S]       - Save Evidence Snapshot manually
   [+] / [-] - Increase / Decrease Detection Confidence Threshold
   [C]       - Switch Camera Index (0 -> 1 -> ...)
@@ -96,7 +96,7 @@ def run_live_feed(
         fourcc = cv2.VideoWriter_fourcc(*"mp4v")
         video_writer = cv2.VideoWriter(record_output, fourcc, 20.0, (w, h))
 
-    print("\n[+] System Active! Press [Q] to quit, [T] to toggle thermal/vision filters, [S] for snapshot.")
+    print("\n[+] System Active! Press [Q] to quit, [T] to cycle view filters, [S] for snapshot.")
 
     try:
         while True:
@@ -120,15 +120,14 @@ def run_live_feed(
                 iou_threshold=iou_threshold,
             )
 
-            # 3. Update Centroid Tracker
+            # 3. Update IoU tracker
             tracked_detections = tracker.update(detections)
 
-            # 4. Check for newly detected critical/lying victims & log incidents
-            has_critical = any(d["priority_rank"] == 1 for d in tracked_detections)
+            # 4. Log each newly tracked person once; alert on new CRITICAL ones
             for det in tracked_detections:
-                snapshot_file = logger.log_detection(frame, det, grid_sector=sector_name)
-                if snapshot_file and det["priority_rank"] == 1:
-                    print(f"\n[ALERT - CRITICAL SURVIVOR] Tracker {det.get('tracker_id')} | Posture: {det['posture']} | Snapshot: {snapshot_file}")
+                row = logger.log_detection(frame, det, grid_sector=sector_name)
+                if row and det["priority_rank"] == 1:
+                    print(f"\n[ALERT - CRITICAL] Tracker {det.get('tracker_id')} | Posture: {det['posture']} | Snapshot: {row['snapshot']}")
                     trigger_alert(enable_audio_alert)
 
             # 5. Render Tactical HUD
