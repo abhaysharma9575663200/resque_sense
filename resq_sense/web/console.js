@@ -7,17 +7,17 @@ const META = {
   CRITICAL: {
     label: "Critical",
     hex: "#dc3c3d",
-    note: "Horizontal body posture. Verify on the imagery and prioritise for the ground team.",
+    note: "Body keypoints show a horizontal torso. Verify on the imagery and prioritise for the ground team.",
   },
   WARNING: {
     label: "Warning",
     hex: "#fbb315",
-    note: "Crouched or partly visible. Verify on the imagery and keep this person under watch.",
+    note: "Crouched, partly visible, or too small to judge posture. Verify on the imagery and keep this person under watch.",
   },
   AMBULATORY: {
     label: "Ambulatory",
     hex: "#0aac23",
-    note: "Upright and likely mobile. Lower priority unless other signs say otherwise.",
+    note: "Body keypoints show an upright person standing on their legs. Lower priority unless other signs say otherwise.",
   },
 };
 const SERIES_HEX = "#338ced";
@@ -110,6 +110,9 @@ const state = {
   busy: false,
   camera: { stream: null, running: false, timer: 0, interval: 500, fps: 0, errors: 0 },
   view: "ops",
+  clearArmed: false,
+  clearances: [],
+  review: null,
   analytics: { range: "all", sector: "", rows: [], capped: false },
 };
 
@@ -122,12 +125,16 @@ class ApiError extends Error {
   }
 }
 
-async function api(path, { method = "GET", body, params, raw = false } = {}) {
+async function api(path, { method = "GET", body, json, params, raw = false } = {}) {
   const url = new URL(path, location.origin);
   for (const [k, v] of Object.entries(params ?? {})) {
     if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, String(v));
   }
   const headers = state.apiKey ? { "X-API-Key": state.apiKey } : {};
+  if (json !== undefined) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(json);
+  }
   let res;
   try {
     res = await fetch(url, { method, body, headers });
@@ -276,6 +283,7 @@ async function refreshIncidents({ force = false } = {}) {
   }
   state.summary = summary;
   renderKpis();
+  if (state.view === "system") renderLogCard();
   renderSectorOptions();
 
   const signature = `${summary.total}:${list[0]?.id ?? 0}`;
@@ -439,11 +447,28 @@ function renderDetail() {
       fact("Track ID", inc.tracker_id ?? "–", true),
       fact("Source", inc.source),
       fact("Logged", fmtDateTime(inc.timestamp)),
+      fact("Body check", bodyCheckText(inc)),
       fact("Box", `${x1}, ${y1} → ${x2}, ${y2}`, true),
     ),
     el("div", { class: "note" }, el("p", { class: "eyebrow", text: "Operator note" }), el("p", { text: META[inc.triage_level]?.note ?? "" })),
-    el("p", { class: "disclaimer", text: "Priority comes from the bounding-box shape, not a medical assessment." }),
+    el("p", { class: "disclaimer", text: "Priority comes from body keypoints when the person is large enough to check. It is a visual cue, not a medical assessment." }),
   );
+}
+
+function bodyCheckText(d) {
+  const kp = d.keypoints ? ` · ${d.keypoints} keypoints` : "";
+  switch (d.verification) {
+    case "verified":
+      return `Human body confirmed${kp}`;
+    case "partial":
+      return `Partial body${kp}`;
+    case "unchecked":
+      return "Too small to check";
+    case "off":
+      return "Body check off";
+    default:
+      return "Not recorded";
+  }
 }
 
 function fact(label, value, mono = false) {
@@ -485,6 +510,9 @@ function frameBreakdown() {
     segmentedBar(f.counts),
     levelLegend(),
     el("div", { class: "section-gap" }, f.detections.length ? table : el("p", { class: "foot-note", text: "No people found. Try tiled detection for aerial imagery, or lower the confidence." })),
+    f.rejected?.length
+      ? el("p", { class: "foot-note section-gap", text: `${f.rejected.length} detector box${f.rejected.length === 1 ? " was" : "es were"} rejected: the body check found no human body (shown dashed).` })
+      : null,
   ];
 }
 
@@ -567,6 +595,7 @@ function applyResult(r, extra = {}) {
     tiled: r.tiled,
     filter: r.filter,
     logged: r.incidents_logged,
+    rejected: r.rejected ?? [],
     ...extra,
   };
   renderOverlay();
@@ -589,6 +618,11 @@ function renderOverlay() {
   for (const [d, i] of order) {
     const [x1, y1, x2, y2] = d.box;
     svg.append(svgEl("g", { class: "box", "data-level": d.triage_level, "data-i": i }, svgEl("rect", { x: x1, y: y1, width: x2 - x1, height: y2 - y1 })));
+  }
+  // boxes the body check rejected: shown dashed so the operator can see what was cut
+  for (const r of f.rejected ?? []) {
+    const [x1, y1, x2, y2] = r.box;
+    svg.append(svgEl("g", { class: "box box-rejected" }, svgEl("rect", { x: x1, y: y1, width: x2 - x1, height: y2 - y1 })));
   }
   svg.toggleAttribute("hidden", false);
 }
@@ -621,6 +655,7 @@ function renderFrameLegend() {
   put(
     host,
     ...LEVELS.map((l) => el("span", { class: "legend-item" }, levelIcon(l), el("b", { text: f.counts[l] ?? 0 }), META[l].label)),
+    f.rejected?.length ? el("span", { class: "legend-item" }, el("span", { class: "key-dashed", "aria-hidden": "true" }), el("b", { text: f.rejected.length }), "Rejected, no body") : null,
     f.logged ? el("span", { class: "legend-item foot-note", text: `${f.logged} new incident${f.logged === 1 ? "" : "s"} logged` }) : null,
   );
 }
@@ -1192,6 +1227,8 @@ function renderSystem() {
     ["Webhook alerts", h.alerts_enabled ? "On" : "Off"],
     ["Retention", h.retention_days ? `${h.retention_days} days` : "Keep forever"],
     ["Upload limit", `${h.max_upload_mb} MB`],
+    ["Body check", h.verify_people ? `On · ${h.pose_model ?? "pose model"}` : "Off: posture unknown"],
+    ["Video logging", `After ${h.min_track_frames} steady frame${h.min_track_frames === 1 ? "" : "s"}`],
     ["API key", h.auth_required ? "Required" : "Not required"],
   ];
   put($("#sys-facts"), ...rows.flatMap(([k, v]) => fact(k, v)));
@@ -1200,6 +1237,144 @@ function renderSystem() {
       ? "This server requires a key. One is saved in this browser."
       : "This server requires a key. Enter it to use the console."
     : "This server is open. No key is needed.";
+  renderLogCard();
+}
+
+// ------------------------------------------------------------------ system: incident log clearing
+
+function renderLogCard() {
+  const total = state.summary?.total ?? 0;
+  const last = state.clearances[0];
+  put(
+    $("#sys-log-facts"),
+    ...fact("Incidents stored", fmtNum(total)),
+    ...fact("Last cleared", last ? `${fmtDateTime(last.timestamp)} · ${last.cleared}` : "Never"),
+  );
+  $("#sys-log-sub").textContent = "Start a mission or exercise with an empty log.";
+  const go = $("#clear-go");
+  const confirmText = $("#clear-confirm");
+  go.disabled = total === 0 && !state.clearArmed;
+  if (state.clearArmed) {
+    confirmText.textContent = `This deletes all ${fmtNum(total)} incident${total === 1 ? "" : "s"} and their snapshots from the console. Continue?`;
+    go.textContent = `Clear ${fmtNum(total)} incident${total === 1 ? "" : "s"}`;
+    go.classList.add("btn-danger");
+  } else {
+    go.textContent = "Clear log";
+    go.classList.remove("btn-danger");
+  }
+  confirmText.hidden = !state.clearArmed;
+  $("#clear-cancel").hidden = !state.clearArmed;
+  renderClearances();
+}
+
+function renderClearances() {
+  const host = $("#sys-clearances");
+  if (!state.clearances.length) {
+    put(host);
+    return;
+  }
+  const th = (text, cls) => el("th", { class: cls, text });
+  put(
+    host,
+    el(
+      "table",
+      { class: "log-table" },
+      el("thead", {}, el("tr", {}, th("Cleared at"), th("Incidents", "num"), th("Reason"))),
+      el(
+        "tbody",
+        {},
+        state.clearances.slice(0, 8).map((c) =>
+          el("tr", { class: "static-row" }, el("td", { text: fmtDateTime(c.timestamp) }), el("td", { class: "num", text: c.cleared }), el("td", { class: "wrap", text: c.reason || "–" })),
+        ),
+      ),
+    ),
+  );
+}
+
+async function loadClearances() {
+  try {
+    state.clearances = await api("/v1/incidents/clearances");
+  } catch {
+    state.clearances = [];
+  }
+  renderLogCard();
+}
+
+async function clearLog() {
+  if (!state.clearArmed) {
+    state.clearArmed = true;
+    renderLogCard();
+    $("#clear-go").focus();
+    return;
+  }
+  const go = $("#clear-go");
+  go.disabled = true;
+  try {
+    const r = await api("/v1/incidents/clear", { method: "POST", json: { reason: $("#clear-reason").value.trim() } });
+    toast(r.cleared ? `Cleared ${r.cleared} incident${r.cleared === 1 ? "" : "s"}. Archived on the server.` : "The log was already empty");
+    $("#clear-reason").value = "";
+    state.selectedId = null;
+  } catch (err) {
+    toast(`Could not clear the log: ${err.message}`, true);
+  }
+  state.clearArmed = false;
+  await refreshIncidents({ force: true });
+  await loadClearances();
+}
+
+// ------------------------------------------------------------------ system: detection review
+
+const safeHref = (href) => (typeof href === "string" && href.startsWith("https://") ? href : null);
+
+function reviewCell(cell) {
+  if (cell && typeof cell === "object") {
+    const href = safeHref(cell.href);
+    return href ? el("a", { href, target: "_blank", rel: "noopener noreferrer", text: cell.text }) : String(cell.text ?? "");
+  }
+  return String(cell ?? "");
+}
+
+function reviewTable(table) {
+  const head = el("tr", {}, table.columns.map((c) => el("th", { text: c })));
+  const body = table.rows.map((row) => el("tr", { class: "static-row" }, row.map((cell) => el("td", { class: "wrap" }, reviewCell(cell)))));
+  return el("div", { class: "table-wrap review-table" }, el("table", { class: "log-table" }, el("thead", {}, head), el("tbody", {}, body)));
+}
+
+function renderReview() {
+  const data = state.review;
+  if (!data) return;
+  $("#review-sub").textContent = `Why the console logged wires as people, how other systems find people, and what changed. Updated ${data.updated}.`;
+  const parts = [el("div", { class: "prose" }, data.summary.map((t) => el("p", { text: t })))];
+  for (const sec of data.sections) {
+    const block = [el("h4", { class: "review-title", text: sec.title })];
+    if (sec.intro) block.push(el("p", { class: "foot-note", text: sec.intro }));
+    if (sec.table) block.push(sec.table.rows.length ? reviewTable(sec.table) : el("p", { class: "foot-note", text: "Measurement still running." }));
+    if (sec.bullets) block.push(el("ul", { class: "review-list" }, sec.bullets.map((b) => el("li", { text: b }))));
+    if (sec.sources)
+      block.push(
+        el(
+          "ol",
+          { class: "review-list review-sources" },
+          sec.sources.map((src) => {
+            const href = safeHref(src.href);
+            return el("li", { value: src.n }, href ? el("a", { href, target: "_blank", rel: "noopener noreferrer", text: src.text }) : src.text);
+          }),
+        ),
+      );
+    parts.push(el("section", { class: "review-section", id: `review-${sec.id}` }, block));
+  }
+  put($("#review-body"), ...parts);
+}
+
+async function loadReview() {
+  try {
+    const res = await fetch("/console/review.json", { cache: "no-cache" });
+    if (!res.ok) throw new Error(String(res.status));
+    state.review = await res.json();
+    renderReview();
+  } catch {
+    $("#review-sub").textContent = "The review could not be loaded.";
+  }
 }
 
 // ------------------------------------------------------------------ views
@@ -1216,7 +1391,11 @@ function setView(view) {
   history.replaceState(null, "", view === "ops" ? location.pathname : `#${view}`);
   hideTip();
   if (view === "analytics") loadAnalytics();
-  if (view === "system") renderSystem();
+  if (view === "system") {
+    renderSystem();
+    loadClearances();
+    loadReview();
+  }
 }
 
 // ------------------------------------------------------------------ wiring
@@ -1357,6 +1536,14 @@ function wire() {
     loadFilters();
     refreshHealth();
     refreshIncidents({ force: true });
+  });
+  $("#clear-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    clearLog();
+  });
+  $("#clear-cancel").addEventListener("click", () => {
+    state.clearArmed = false;
+    renderLogCard();
   });
   $("#api-key-clear").addEventListener("click", () => {
     state.apiKey = "";

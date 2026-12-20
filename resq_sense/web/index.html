@@ -239,6 +239,27 @@
 
         <div class="card">
           <div class="card-head">
+            <h3 class="card-title">Incident log</h3>
+            <p class="card-sub" id="sys-log-sub"></p>
+          </div>
+          <dl class="facts" id="sys-log-facts"></dl>
+          <form class="key-form" id="clear-form" autocomplete="off">
+            <label class="field">
+              <span class="field-label">Reason (optional)</span>
+              <input type="text" id="clear-reason" maxlength="200" placeholder="For example: webcam tests" spellcheck="false">
+            </label>
+            <p class="clear-confirm" id="clear-confirm" role="alert" hidden></p>
+            <div class="key-actions">
+              <button class="btn btn-ghost" type="submit" id="clear-go">Clear log</button>
+              <button class="btn btn-ghost" type="button" id="clear-cancel" hidden>Cancel</button>
+            </div>
+            <p class="foot-note">Cleared incidents are archived as CSV on the server and their snapshots deleted. Each clearance is recorded below.</p>
+          </form>
+          <div class="table-wrap table-short" id="sys-clearances"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
             <h3 class="card-title">Access</h3>
             <p class="card-sub" id="sys-auth-sub"></p>
           </div>
@@ -259,11 +280,19 @@
           </div>
         </div>
 
-        <div class="card">
+        <div class="card card-span" id="review-card">
+          <div class="card-head">
+            <h3 class="card-title">Detection review</h3>
+            <p class="card-sub" id="review-sub">Loading the review…</p>
+          </div>
+          <div class="review" id="review-body"></div>
+        </div>
+
+        <div class="card card-span">
           <div class="card-head"><h3 class="card-title">About this system</h3></div>
           <div class="prose">
             <p>ResQ Sense finds people in search-and-rescue imagery, ranks them by body posture and keeps an auditable incident log with privacy-filtered snapshots.</p>
-            <p><strong>Priority is a box-shape heuristic, not medical triage.</strong> The detector is a general COCO-trained YOLOv8 model that has not yet been evaluated on disaster imagery. A person must verify every detection before it informs a rescue decision.</p>
+            <p><strong>Priority is a visual cue, not medical triage.</strong> A general COCO-trained YOLOv8 model finds candidate people; a pose model then checks each candidate large enough to judge for a human body and reads posture from its keypoints. Candidates with no body are rejected. People too small to check keep an unknown posture and are never marked critical. A person must verify every detection before it informs a rescue decision.</p>
             <p class="cite">Research basis: Vivek Sharma &amp; Manish Dixit, “Human Body Detection in Disaster Environments: A Review of Framework Design and Development Strategies,” JGREC 1(9), 2025.</p>
             <p class="cite">Designed by Madhusudan Upadhyay, Abhay Sharma and Mihir Chaudhary.</p>
           </div>

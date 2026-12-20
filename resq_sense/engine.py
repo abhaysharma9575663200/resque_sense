@@ -14,7 +14,7 @@ from ultralytics import YOLO
 from .schemas import PRIORITY_RANK, Detection
 from .settings import Settings, get_settings
 from .tiling import predict_tiled
-from .triage import assess_posture
+from .triage import OFF, BodyCheck, posture_from
 
 log = logging.getLogger(__name__)
 
@@ -59,8 +59,10 @@ class ResQSenseEngine:
         image_size: int = 640,
         tile_size: int = 512,
         tile_overlap: float = 0.2,
+        augment: bool = False,
     ):
         self.model_path = str(model_path)
+        self.augment = bool(augment)  # test-time augmentation (flips and scales), slower
         self.device = device
         self.image_size = int(image_size)
         self.tile_size = int(tile_size)
@@ -114,6 +116,7 @@ class ResQSenseEngine:
                     tile=self.tile_size,
                     overlap=self.tile_overlap,
                     device=self.device,
+                    augment=self.augment,
                 )
             else:
                 results = self.model.predict(source=frame, **self._predict_args(conf, iou))
@@ -163,6 +166,8 @@ class ResQSenseEngine:
             "imgsz": self.image_size,
             "verbose": False,
         }
+        if self.augment:
+            args["augment"] = True
         if self.device is not None:
             args["device"] = self.device
         return args
@@ -202,7 +207,7 @@ class ResQSenseEngine:
             if x2 <= x1 or y2 <= y1:
                 continue
 
-            posture, triage = assess_posture([x1, y1, x2, y2])
+            posture, triage = posture_from(BodyCheck(OFF))  # the pipeline's body check refines it
             class_id = int(cls)
             det: Detection = {
                 "box": [x1, y1, x2, y2],
@@ -213,6 +218,8 @@ class ResQSenseEngine:
                 "triage_level": triage,
                 "priority_rank": PRIORITY_RANK[triage],
                 "aspect_ratio": round((x2 - x1) / max(1, y2 - y1), 3),
+                "verification": OFF,
+                "keypoints": 0,
             }
             if track_id is not None:
                 det["tracker_id"] = int(track_id)

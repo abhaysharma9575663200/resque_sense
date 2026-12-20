@@ -2,29 +2,68 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 from resq_sense.settings import Settings
 from resq_sense.tiling import tile_windows
 from resq_sense.tracker import SurvivorTracker
-from resq_sense.triage import assess_posture
+from resq_sense.triage import BodyCheck, body_check, posture_from
 from resq_sense.vision_filters import AVAILABLE_FILTERS, apply_filter, normalize_filter
 
 # ---------------------------------------------------------------- triage
 
 
+def skeleton(points: dict[int, tuple[float, float]], conf: float = 0.9) -> np.ndarray:
+    """17 x 3 keypoints; only the given indices are visible."""
+    kpts = np.zeros((17, 3), dtype=np.float32)
+    for i, (x, y) in points.items():
+        kpts[i] = (x, y, conf)
+    return kpts
+
+
+HEAD = {0: (50, 10), 1: (48, 8), 2: (52, 8)}
+STANDING = {**HEAD, 5: (40, 30), 6: (60, 30), 11: (42, 70), 12: (58, 70), 13: (42, 100), 14: (58, 100)}
+LYING = {0: (10, 50), 1: (8, 48), 5: (30, 40), 6: (30, 60), 11: (70, 42), 12: (70, 58), 13: (100, 45)}
+SITTING = {**HEAD, 5: (40, 30), 6: (60, 30), 11: (42, 70), 12: (58, 70), 13: (90, 72), 14: (95, 74)}
+UPPER_BODY = {**HEAD, 3: (45, 9), 4: (55, 9), 5: (30, 40), 6: (70, 40)}  # webcam close-up
+
+
 @pytest.mark.parametrize(
-    ("box", "posture", "level"),
+    ("points", "posture", "level"),
     [
-        ([10, 10, 150, 50], "Lying / Horizontal", "CRITICAL"),
-        ([0, 0, 120, 100], "Lying / Horizontal", "CRITICAL"),  # ratio exactly 1.20
-        ([10, 10, 100, 100], "Crouched / Partial", "WARNING"),
-        ([0, 0, 75, 100], "Crouched / Partial", "WARNING"),  # ratio exactly 0.75
-        ([10, 10, 50, 150], "Standing / Vertical", "AMBULATORY"),
+        (STANDING, "Standing / Upright", "AMBULATORY"),
+        (LYING, "Lying / Horizontal", "CRITICAL"),
+        (SITTING, "Sitting / Crouched", "WARNING"),
+        (UPPER_BODY, "Upper body only", "WARNING"),
     ],
 )
-def test_assess_posture(box, posture, level):
-    assert assess_posture(box) == (posture, level)
+def test_posture_comes_from_the_skeleton(points, posture, level):
+    check = body_check(skeleton(points))
+    assert check.status == "verified"
+    assert posture_from(check) == (posture, level)
+
+
+def test_no_body_is_rejected_and_never_critical():
+    assert body_check(None).status == "rejected"  # railing, cable: pose model finds nobody
+    assert body_check(skeleton({})).status == "rejected"  # instance with no visible keypoints
+    hand = body_check(skeleton({7: (10, 10), 9: (12, 30)}))  # elbow + wrist only
+    assert hand.status == "rejected"
+
+
+def test_head_only_is_partial_with_unknown_posture():
+    check = body_check(skeleton(HEAD | {3: (45, 9), 4: (55, 9)}))
+    assert check.status == "partial"
+    assert posture_from(check) == ("Partial body (posture unknown)", "WARNING")
+
+
+def test_unchecked_and_off_are_never_critical():
+    for status in ("unchecked", "off"):
+        assert posture_from(BodyCheck(status))[1] == "WARNING"
+
+
+def test_low_confidence_keypoints_do_not_count():
+    assert body_check(skeleton(STANDING, conf=0.3)).status == "rejected"
 
 
 # ---------------------------------------------------------------- tracker

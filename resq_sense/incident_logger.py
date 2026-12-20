@@ -18,7 +18,13 @@ log = logging.getLogger(__name__)
 
 
 class IncidentLogger:
-    """Logs each tracked person once, and again only if their priority changes."""
+    """Logs each tracked person once, and again only if their priority changes.
+
+    In video a track must hold one level for ``min_track_frames`` frames in a row before it is
+    logged. One-frame false alarms are the commonest kind (see Remote Sensing 17(17):3032,
+    2025, where tracking removed most isolated false detections), and a level flickering
+    between frames is not logged twice. Single images (no track ID) are logged at once.
+    """
 
     def __init__(
         self,
@@ -36,11 +42,14 @@ class IncidentLogger:
         self.anonymizer = anonymizer or Anonymizer(s.privacy, s.models_dir)
         self.alerter = alerter or WebhookAlerter(s.alert_webhook_url, s.alert_min_level)
         self.source = source
+        self.min_track_frames = s.min_track_frames
         self._logged: dict[int, str] = {}
+        self._streak: dict[int, tuple[str, int]] = {}
 
     def reset(self) -> None:
         """Forget which tracks were logged (call when tracking restarts)."""
         self._logged.clear()
+        self._streak.clear()
 
     def log_detection(
         self, frame: np.ndarray, detection: dict, grid_sector: str = "Unspecified"
@@ -49,7 +58,10 @@ class IncidentLogger:
         track_id = detection.get("tracker_id")
         level = detection.get("triage_level")
         if track_id is not None:
-            if self._logged.get(track_id) == level:
+            last, count = self._streak.get(track_id, (None, 0))
+            count = count + 1 if last == level else 1
+            self._streak[track_id] = (level, count)
+            if count < self.min_track_frames or self._logged.get(track_id) == level:
                 return None
             self._logged[track_id] = level
 
@@ -75,6 +87,8 @@ class IncidentLogger:
             "confidence": round(float(detection.get("confidence", 0.0)), 4),
             "box": [x1, y1, x2, y2],
             "snapshot": snapshot,
+            "verification": detection.get("verification", ""),
+            "keypoints": int(detection.get("keypoints", 0)),
         }
         incident["id"] = self.store.add(incident)
         self.alerter.notify(incident)

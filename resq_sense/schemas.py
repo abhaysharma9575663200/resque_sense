@@ -34,6 +34,8 @@ class Detection(TypedDict):
     priority_rank: int
     aspect_ratio: float
     tracker_id: NotRequired[int | None]
+    verification: NotRequired[str]  # verified | partial | unchecked | off | rejected
+    keypoints: NotRequired[int]  # body keypoints the pose model saw
 
 
 class DetectionOut(BaseModel):
@@ -45,6 +47,16 @@ class DetectionOut(BaseModel):
     priority_rank: int
     aspect_ratio: float
     tracker_id: int | None = None
+    verification: str = "off"
+    keypoints: int = 0
+
+
+class RejectedOut(BaseModel):
+    """A detector box in which the body check found no human body."""
+
+    box: list[int] = Field(min_length=4, max_length=4)
+    confidence: float
+    reason: str = "No human body found"
 
 
 class DetectResponse(BaseModel):
@@ -58,6 +70,7 @@ class DetectResponse(BaseModel):
     tiled: bool
     filter: str
     incidents_logged: int
+    rejected: list[RejectedOut] = Field(default_factory=list)
 
 
 class IncidentOut(BaseModel):
@@ -71,6 +84,8 @@ class IncidentOut(BaseModel):
     confidence: float
     box: list[int]
     snapshot_url: str | None
+    verification: str = ""
+    keypoints: int = 0
 
 
 class IncidentSummary(BaseModel):
@@ -93,6 +108,20 @@ class HealthOut(BaseModel):
     alerts_enabled: bool = False
     retention_days: int = 0
     max_upload_mb: int = 15
+    verify_people: bool = False
+    pose_model: str | None = None
+    min_track_frames: int = 1
+
+
+class ClearRequest(BaseModel):
+    reason: str = Field("", max_length=200)
+
+
+class ClearanceOut(BaseModel):
+    timestamp: str
+    cleared: int
+    reason: str = ""
+    archive: str | None = None
 
 
 def level_counts(detections: list[Detection]) -> dict[str, int]:

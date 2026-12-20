@@ -1,4 +1,4 @@
-"""Command line: resq {serve,live,detect,benchmark,export,purge,version}."""
+"""Command line: resq {serve,live,detect,benchmark,evaluate,export,purge,version}."""
 
 from __future__ import annotations
 
@@ -132,6 +132,82 @@ def cmd_benchmark(args) -> int:
     return 0
 
 
+def cmd_evaluate(args) -> int:
+    import datetime as dt
+
+    from .engine import ResQSenseEngine
+    from .evaluate import append_result, engine_detector, evaluate, load_dataset, subsample
+
+    settings = get_settings()
+    root = Path(args.dataset)
+    samples = subsample(load_dataset(root, args.format), args.limit, args.seed)
+    if not samples:
+        print(f"No images found under {root / 'images'}", file=sys.stderr)
+        return 2
+    model = args.model or settings.model_path
+    imgsz = args.imgsz or settings.image_size
+    tile = args.tile_size or settings.tile_size
+    overlap = settings.tile_overlap if args.tile_overlap is None else args.tile_overlap
+    engine = ResQSenseEngine(
+        model,
+        device=settings.device,
+        image_size=imgsz,
+        tile_size=tile,
+        tile_overlap=overlap,
+        augment=args.augment,
+    )
+    verifier, stats = None, {}
+    if args.verify:
+        from .verify import PoseVerifier
+
+        verifier = PoseVerifier.from_settings(get_settings())
+    detector = engine_detector(
+        engine, tiled=args.tiled, conf=args.eval_conf, iou=args.iou, verifier=verifier, stats=stats
+    )
+
+    def progress(done: int, total: int) -> None:
+        if not args.json and (done == total or done % 25 == 0):
+            print(f"  {done}/{total} images", file=sys.stderr)
+
+    metrics = evaluate(samples, detector, operating_conf=args.conf, progress=progress)
+    record = {
+        "name": args.name or f"{Path(model).stem}{' tiled' if args.tiled else ''} {imgsz}px",
+        "date": dt.datetime.now().isoformat(timespec="seconds"),
+        "dataset": args.dataset_name or root.name,
+        "subset": {"limit": args.limit, "seed": args.seed},
+        "config": {
+            "model": Path(model).name,
+            "imgsz": imgsz,
+            "tiled": args.tiled,
+            "tile_size": tile if args.tiled else None,
+            "tile_overlap": overlap if args.tiled else None,
+            "augment": args.augment,
+            "verify": args.verify,
+            "iou_nms": args.iou,
+            "eval_conf": args.eval_conf,
+        },  # fmt: skip
+        "metrics": {**metrics, **({"body_check": stats} if args.verify else {})},
+        "notes": args.notes or "",
+        "refs": [r.strip() for r in (args.refs or "").split(",") if r.strip()],
+    }
+    if args.log:
+        append_result(Path(args.log), record)
+    if args.json:
+        print(json.dumps(record, indent=2))
+    else:
+        m = metrics
+        lines = [
+            f"{record['name']} on {record['dataset']} "
+            f"({m['images']} images, {m['people']} people, {m['small_people']} small)",
+            f"  AP50 {m['ap50']:.3f}   AP50 small {m['ap50_small']:.3f}",
+            f"  at conf {args.conf}: recall {m['recall']:.3f}, precision {m['precision']:.3f}, "
+            f"F1 {m['f1']:.3f}, small recall {m['recall_small']:.3f}",
+            f"  best F1 {m['best_f1']:.3f} at conf {m['best_f1_conf']}   {m['ms_per_image']} ms/image",
+        ]
+        print("\n".join(lines))
+    return 0
+
+
 def cmd_export(args) -> int:
     from ultralytics import YOLO
 
@@ -187,6 +263,29 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--tiled", action="store_true", help="also time tiled inference")
     s.add_argument("--onnx", action="store_true", help="also export and time ONNX Runtime")
     s.set_defaults(fn=cmd_benchmark)
+
+    s = sub.add_parser("evaluate", help="measure accuracy on a labelled dataset (AP50, recall, precision)")
+    s.add_argument("dataset", help="folder with images/ plus labels/ (yolo) or annotations/ (visdrone)")
+    s.add_argument("--format", choices=["yolo", "visdrone"], default="yolo")
+    s.add_argument("--dataset-name", help="name to record (default: folder name)")
+    s.add_argument("--limit", type=int, help="evaluate a fixed random subset of this many images")
+    s.add_argument("--seed", type=int, default=0, help="seed for the subset")
+    s.add_argument("--model", help="weights path (default from settings)")
+    s.add_argument("--imgsz", type=int, help="model input size (default from settings)")
+    s.add_argument("--tiled", action="store_true", help="sliced inference")
+    s.add_argument("--tile-size", type=int)
+    s.add_argument("--tile-overlap", type=float)
+    s.add_argument("--augment", action="store_true", help="test-time augmentation (flips and scales)")
+    s.add_argument("--verify", action="store_true", help="apply the pose body check before scoring")
+    s.add_argument("--conf", type=float, default=0.25, help="operating threshold for recall/precision")
+    s.add_argument("--eval-conf", type=float, default=0.01, help="detection threshold for the PR curve")
+    s.add_argument("--iou", type=float, default=0.45, help="NMS IoU threshold")
+    s.add_argument("--name", help="experiment name")
+    s.add_argument("--notes", help="what this experiment tests")
+    s.add_argument("--refs", help="comma-separated reference ids that motivated it")
+    s.add_argument("--log", help="append the result as a JSON line to this file")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_evaluate)
 
     s = sub.add_parser("export", help="export the model (onnx, openvino, torchscript, ...)")
     s.add_argument("--format", default="onnx")

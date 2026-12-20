@@ -46,6 +46,7 @@ def predict_tiled(
     overlap: float,
     device: str | None = None,
     classes: tuple[int, ...] = (0,),
+    augment: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Run a full-frame pass plus one pass per tile; return merged (boxes, scores, class ids)."""
     height, width = frame.shape[:2]
@@ -57,6 +58,8 @@ def predict_tiled(
         sources, offsets = [frame], [(0, 0)]
 
     kwargs = {"conf": conf, "iou": iou, "imgsz": imgsz, "classes": list(classes), "verbose": False}
+    if augment:
+        kwargs["augment"] = True
     if device is not None:
         kwargs["device"] = device
     results = model.predict(source=sources, **kwargs)
@@ -81,3 +84,26 @@ def predict_tiled(
     class_ids = torch.cat(all_classes)
     keep = nms(boxes, scores, iou)
     return boxes[keep].numpy(), scores[keep].numpy(), class_ids[keep].numpy()
+
+
+def clip_boxes_to_window(
+    boxes: np.ndarray, window: tuple[int, int, int, int], min_visible: float = 0.5
+) -> np.ndarray:
+    """Boxes (N, 4 xyxy, image pixels) that fall in a tile, in tile coordinates.
+
+    A box is kept when at least ``min_visible`` of its area lies inside the window, so tiles
+    used for training do not label slivers of people cut by the tile edge.
+    """
+    if len(boxes) == 0:
+        return np.zeros((0, 4), dtype=np.float32)
+    x1, y1, x2, y2 = window
+    clipped = boxes.astype(np.float32).copy()
+    clipped[:, [0, 2]] = clipped[:, [0, 2]].clip(x1, x2)
+    clipped[:, [1, 3]] = clipped[:, [1, 3]].clip(y1, y2)
+    area = (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
+    inside = (clipped[:, 2] - clipped[:, 0]) * (clipped[:, 3] - clipped[:, 1])
+    keep = (area > 0) & (inside >= min_visible * np.maximum(area, 1e-9))
+    out = clipped[keep]
+    out[:, [0, 2]] -= x1
+    out[:, [1, 3]] -= y1
+    return out

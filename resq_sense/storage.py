@@ -28,11 +28,24 @@ CREATE TABLE IF NOT EXISTS incidents (
 CREATE INDEX IF NOT EXISTS idx_incidents_timestamp ON incidents (timestamp);
 CREATE INDEX IF NOT EXISTS idx_incidents_level ON incidents (triage_level);
 CREATE INDEX IF NOT EXISTS idx_incidents_sector ON incidents (sector);
+CREATE TABLE IF NOT EXISTS clearances (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp TEXT    NOT NULL,
+    cleared   INTEGER NOT NULL,
+    reason    TEXT    NOT NULL DEFAULT '',
+    archive   TEXT
+);
 """
+
+# Columns added after v0.3.0; existing databases get them on open
+ADDED_COLUMNS = (
+    ("verification", "TEXT NOT NULL DEFAULT ''"),
+    ("keypoints", "INTEGER NOT NULL DEFAULT 0"),
+)
 
 CSV_COLUMNS = [
     "id", "timestamp", "sector", "source", "tracker_id", "triage_level",
-    "posture", "confidence", "box", "snapshot",
+    "posture", "confidence", "box", "snapshot", "verification", "keypoints",
 ]  # fmt: skip
 
 
@@ -53,6 +66,11 @@ class IncidentStore:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
+        existing = {row[1] for row in self._db.execute("PRAGMA table_info(incidents)")}
+        for name, decl in ADDED_COLUMNS:
+            if name not in existing:
+                self._db.execute(f"ALTER TABLE incidents ADD COLUMN {name} {decl}")
+        self._db.commit()
 
     def close(self) -> None:
         with self._lock:
@@ -64,8 +82,9 @@ class IncidentStore:
         x1, y1, x2, y2 = (int(v) for v in incident["box"])
         with self._lock:
             cur = self._db.execute(
-                "INSERT INTO incidents (timestamp, sector, source, tracker_id, triage_level, "
-                "posture, confidence, x1, y1, x2, y2, snapshot) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO incidents (timestamp, sector, source, tracker_id, triage_level, posture, "
+                "confidence, x1, y1, x2, y2, snapshot, verification, keypoints) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     incident["timestamp"],
                     incident.get("sector", "Unspecified"),
@@ -76,6 +95,8 @@ class IncidentStore:
                     float(incident["confidence"]),
                     x1, y1, x2, y2,
                     incident.get("snapshot"),
+                    incident.get("verification", ""),
+                    int(incident.get("keypoints", 0)),
                 ),
             )  # fmt: skip
             self._db.commit()
@@ -97,6 +118,42 @@ class IncidentStore:
         if rows:
             log.info("Purged %d incidents older than %d days", len(rows), days)
         return len(rows)
+
+    def clear_all(self, reason: str = "") -> dict:
+        """Empty the incident log. The rows are archived as CSV next to the database first,
+        snapshot files are deleted, and the clearance itself is recorded."""
+        now = datetime.now(UTC)
+        archive = None
+        with self._lock:
+            count = int(self._db.execute("SELECT COUNT(*) FROM incidents").fetchone()[0])
+            if count:
+                folder = self.db_path.parent / "cleared"
+                folder.mkdir(parents=True, exist_ok=True)
+                archive = f"incidents-{now:%Y%m%d-%H%M%S}.csv"
+                (folder / archive).write_text(self._csv_locked(), encoding="utf-8", newline="")
+            snapshots = [r["snapshot"] for r in self._db.execute("SELECT snapshot FROM incidents")]
+            self._db.execute("DELETE FROM incidents")
+            record = {"timestamp": now.isoformat(timespec="seconds"), "cleared": count, "reason": reason}
+            self._db.execute(
+                "INSERT INTO clearances (timestamp, cleared, reason, archive) VALUES (?,?,?,?)",
+                (record["timestamp"], count, reason, archive),
+            )
+            self._db.commit()
+        for name in snapshots:
+            path = self.snapshot_path(name)
+            if path is not None:
+                path.unlink(missing_ok=True)
+        log.info("Incident log cleared: %d incidents archived to %s", count, archive)
+        return {**record, "archive": archive}
+
+    def clearances(self, limit: int = 20) -> list[dict]:
+        """Past clearances, newest first."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT timestamp, cleared, reason, archive FROM clearances ORDER BY id DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     # ------------------------------------------------------------------ reads
 
@@ -154,11 +211,15 @@ class IncidentStore:
         }
 
     def to_csv(self) -> str:
+        with self._lock:
+            return self._csv_locked()
+
+    def _csv_locked(self) -> str:
+        """CSV of all incidents. Caller holds the lock."""
         buffer = io.StringIO()
         writer = csv.DictWriter(buffer, fieldnames=CSV_COLUMNS)
         writer.writeheader()
-        with self._lock:
-            rows = self._db.execute("SELECT * FROM incidents ORDER BY id").fetchall()
+        rows = self._db.execute("SELECT * FROM incidents ORDER BY id").fetchall()
         for row in rows:
             data = _row_to_dict(row)
             data["box"] = " ".join(str(v) for v in data["box"])

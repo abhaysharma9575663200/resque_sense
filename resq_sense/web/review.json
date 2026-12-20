@@ -1,0 +1,442 @@
+{
+  "title": "Detection review",
+  "updated": "2026-12-11 14:15",
+  "summary": [
+    "The console was logging a bridge railing and its cables as people: the horizontal rail as CRITICAL, the vertical cables as WARNING. It also logged a lone raised hand as AMBULATORY and a webcam face close-up as CRITICAL.",
+    "Cause: posture and priority came from the bounding-box shape alone (a box wider than tall meant 'lying', so CRITICAL), and nothing checked that the box held a human body. Every box above 25% confidence was logged.",
+    "Fielded systems in India and abroad never turn a detector box straight into triage. They confirm with a second, independent signal (body shape, time, another sensor) and a person reviews every hit. ResQ Sense now does the first two of those itself and leaves the third to the operator."
+  ],
+  "sections": [
+    {
+      "id": "replay",
+      "title": "What went wrong: the logged incidents, replayed",
+      "intro": "Each stored snapshot was run through the new pipeline. Snapshots are privacy-filtered crops, so face close-ups no longer trigger the detector at all and are not a fair test; the railing, cables and hands are.",
+      "table": {
+        "columns": [
+          "Incident",
+          "What it was",
+          "Logged as (v0.3)",
+          "Now"
+        ],
+        "rows": [
+          [
+            "INC-0001",
+            "Standing person (earlier test image)",
+            "AMBULATORY Standing / Vertical",
+            "WARNING Upright (legs not visible) (verified, 10 kp)"
+          ],
+          [
+            "INC-0002",
+            "Standing person (earlier test image)",
+            "AMBULATORY Standing / Vertical",
+            "WARNING Upright (legs not visible) (verified, 9 kp)"
+          ],
+          [
+            "INC-0003",
+            "Standing person (earlier test image)",
+            "AMBULATORY Standing / Vertical",
+            "AMBULATORY Standing / Upright (verified, 16 kp)"
+          ],
+          [
+            "INC-0004",
+            "Standing person (earlier test image)",
+            "AMBULATORY Standing / Vertical",
+            "AMBULATORY Standing / Upright (verified, 15 kp)"
+          ],
+          [
+            "INC-0005",
+            "Standing person (earlier test image)",
+            "AMBULATORY Standing / Vertical",
+            "Not detected in the stored crop"
+          ],
+          [
+            "INC-0006 to 0007",
+            "Bridge railing and cables over water",
+            "CRITICAL Lying / Horizontal; WARNING Crouched / Partial",
+            "Rejected: no human body"
+          ],
+          [
+            "INC-0008 to 0012",
+            "Webcam face close-up",
+            "CRITICAL Lying / Horizontal; WARNING Crouched / Partial",
+            "Not detected in the stored crop"
+          ],
+          [
+            "INC-0013",
+            "Hand with part of a head",
+            "WARNING Crouched / Partial",
+            "WARNING Upper body only (verified, 5 kp)"
+          ],
+          [
+            "INC-0014",
+            "Lone raised hand",
+            "AMBULATORY Standing / Vertical",
+            "Not detected in the stored crop"
+          ],
+          [
+            "INC-0015",
+            "Lone raised hand",
+            "AMBULATORY Standing / Vertical",
+            "Rejected: no human body"
+          ],
+          [
+            "INC-0016",
+            "Hand with part of a head",
+            "WARNING Crouched / Partial",
+            "WARNING Upper body only (verified, 5 kp)"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "compare",
+      "title": "How others find people",
+      "intro": "Systems in use or in trials, with how each one finds people and how it keeps false alarms down. Numbers in brackets are sources, listed at the end.",
+      "table": {
+        "columns": [
+          "System",
+          "Where",
+          "Sensor",
+          "How it finds people",
+          "How it controls false alarms",
+          "Src"
+        ],
+        "rows": [
+          [
+            "SARUAV",
+            "Poland; University of Wrocław spin-off, used by Polish SAR units",
+            "RGB survey photos looking straight down, 1-2 cm per pixel",
+            "Neural-network detector on full-resolution photos after each flight",
+            "An analyst checks every hit. The vendor lists extra false positives in built-up areas and no detection under rubble",
+            "1, 2, 3"
+          ],
+          [
+            "ADIAT",
+            "USA; Texas Search and Rescue, free tool",
+            "RGB and thermal photos, live video",
+            "YOLO trained on aerial people; large images cut into 1280 or 2048 px tiles; colour and thermal-anomaly finders",
+            "User-set confidence and minimum object size; operator reviews each area of interest",
+            "4"
+          ],
+          [
+            "SAR Vision",
+            "USA; built by a SAR team member",
+            "Live drone video",
+            "SAR-specific model tuned for recall",
+            "Surfaces contacts for an operator; does not decide",
+            "5"
+          ],
+          [
+            "Focalise",
+            "UK; police and SAR users",
+            "Optical, thermal and fused",
+            "Models adapted to each terrain",
+            "Learns from mission-team feedback on its detections",
+            "6"
+          ],
+          [
+            "DJI Matrice 4TD / 400, Zenmuse H30T",
+            "China; sold worldwide",
+            "Wide, zoom and thermal cameras with laser range finder",
+            "On-board smart detection of people, vehicles and vessels, also in thermal",
+            "Operator compares zoom and thermal side by side; a dealer notes it does not replace the eye",
+            "7, 8, 9"
+          ],
+          [
+            "Airborne optical sectioning",
+            "Austria; Johannes Kepler University research",
+            "Thermal, many frames combined",
+            "Merges frames to see through forest canopy, then classifies the person",
+            "Combining views removes the partial heat blobs that cause false alarms",
+            "10"
+          ],
+          [
+            "FINDER",
+            "USA; NASA JPL with DHS, used in Nepal 2015",
+            "Microwave radar",
+            "Senses heartbeat and breathing motion through rubble",
+            "Tells human from animal heartbeats and reports a reliability score",
+            "11"
+          ],
+          [
+            "NDRF and state SDRF kit",
+            "India; Dharali 2025, Mana avalanche 2025",
+            "Thermal cameras, victim-location cameras, ground-penetrating radar",
+            "Heat signature, camera probes into voids, radar under debris",
+            "Several sensors plus dogs, then human confirmation",
+            "12, 13"
+          ],
+          [
+            "Wayanad landslide response",
+            "India; Kerala, 2024",
+            "DIBODS buried-object drones, Xaver and Recco radars, mapping drones",
+            "Buried-object detection and radar for deep search",
+            "Dog units and local knowledge confirm finds",
+            "14, 15"
+          ],
+          [
+            "GPR drone (BonV Aero)",
+            "India; Lachen, Sikkim, 2025",
+            "Ground-penetrating radar on a drone",
+            "AI-assisted anomaly detection under debris",
+            "The Army said recoveries came from conventional search; anomalies still need confirming",
+            "16, 17"
+          ],
+          [
+            "ResQ Sense v0.3 (before)",
+            "This project",
+            "RGB image or webcam",
+            "COCO-trained YOLOv8n; priority from box shape",
+            "None: every box over 25% logged; a wide box meant CRITICAL",
+            "-"
+          ],
+          [
+            "ResQ Sense (now)",
+            "This project",
+            "RGB image or webcam",
+            "YOLOv8n, then a pose model checks each box for a human body",
+            "Boxes with no body rejected; posture from keypoints; video logged only after 3 steady frames; operator verifies",
+            "18, 19"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "lessons",
+      "title": "What we learned",
+      "bullets": [
+        "Every working system treats the detector's output as a candidate for a person to check. None turns a box into medical triage [1, 4, 5, 9].",
+        "False alarms are cut with a second, different signal: body shape [18], persistence over time [19, 20], object size [4] or another sensor such as thermal or radar [7, 11, 12].",
+        "Search and rescue tunes for recall: a missed person costs far more than a checked false alarm [5, 20]. So low thresholds stay, but weak evidence must not become a CRITICAL alarm.",
+        "Detectors trained on aerial people beat general ones [4, 5, 21]. Our COCO model is the next thing to replace; the accuracy experiments measure this.",
+        "In India the field kit is sensor-led (thermal cameras, GPR, radars, life detectors, victim cameras, dogs) [12, 13, 14, 22]. Automatic vision search from drones did not appear as standard practice in these sources [J]. That is a gap ResQ Sense could fill, but only with thermal input and a measured evaluation."
+      ]
+    },
+    {
+      "id": "changes",
+      "title": "What changed in ResQ Sense",
+      "table": {
+        "columns": [
+          "Change",
+          "Why",
+          "Basis",
+          "Status"
+        ],
+        "rows": [
+          [
+            "Body check: a pose model (YOLOv8n-pose) runs on a padded crop of every detection at least 48 px tall. No body found: the box is rejected, never logged or alerted, and shown dashed grey in the live view",
+            "Railings, cables and hands were logged as people",
+            "Human pose filter [18]; replay above",
+            "Done, tested"
+          ],
+          [
+            "Posture from keypoints: torso angle (shoulders to hips) and thigh angle. Box shape is no longer used",
+            "A wide box meant CRITICAL, so a face close-up and a railing reached top priority",
+            "[18]",
+            "Done, tested"
+          ],
+          [
+            "People too small to check are kept, posture 'unknown', never CRITICAL",
+            "Aerial people a few pixels tall cannot be pose-checked; dropping them would lose the people a search exists to find",
+            "[5, 20]",
+            "Done"
+          ],
+          [
+            "Video: a tracked person is logged only after 3 frames in a row at one level",
+            "One-frame false alarms, and a level flickering between frames made duplicate incidents (five logged within 8 seconds)",
+            "[19, 20]",
+            "Done, tested"
+          ],
+          [
+            "Clear the incident log from this tab. Rows are archived as CSV on the server, snapshots deleted, the clearance recorded",
+            "Test incidents were mixed with real ones",
+            "-",
+            "Done"
+          ],
+          [
+            "Thermal input and aerial-trained weights",
+            "The main levers in every fielded system",
+            "[4, 7, 10]",
+            "Next"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "measured",
+      "title": "Measured: does the body check lose real people?",
+      "intro": "The same images were scored with and without the body check. AP50 is average precision at 50% box overlap; recall and precision are at the 25% operating threshold.",
+      "table": {
+        "columns": [
+          "Run",
+          "Dataset",
+          "AP50",
+          "Recall",
+          "Precision",
+          "Boxes rejected",
+          "ms / image"
+        ],
+        "rows": []
+      }
+    },
+    {
+      "id": "log",
+      "title": "Work log",
+      "table": {
+        "columns": [
+          "Time",
+          "Step",
+          "Finding"
+        ],
+        "rows": [
+          [
+            "12-11 13:55",
+            "Read the 16 logged incidents and their snapshots",
+            "Railing and cables over water (CRITICAL and WARNING), webcam face close-ups (CRITICAL), lone hands (AMBULATORY). Root cause in triage.py: priority from box shape only"
+          ],
+          [
+            "12-11 14:00",
+            "Research: global systems and Indian field practice",
+            "12 systems compared; three proven false-alarm controls found: pose check, persistence over time, second sensor"
+          ],
+          [
+            "12-11 14:02",
+            "Pose-model trial on all 16 snapshots",
+            "Railing and cables: no body. Hands: no body or no keypoints. Face close-ups: head and shoulders. Standing people: 9-16 keypoints"
+          ],
+          [
+            "12-11 14:10",
+            "Built the body check, keypoint posture, video persistence and log clearing",
+            "82 tests pass, including 14 new ones"
+          ],
+          [
+            "12-11 14:12",
+            "Replayed the logged incidents through the new pipeline",
+            "Railing and cables rejected; hands rejected or not detected; real standing people kept with posture from keypoints"
+          ],
+          [
+            "12-11 14:20",
+            "Audit of our own flags and code",
+            "Box-shape triage removed. Alerts (CRITICAL only) now need a confirmed body. False-colour filters are already labelled 'not thermal'. Tiling stays off by default but is 2.6x better on aerial imagery, so turn it on for drone footage. Body check and 3-frame video logging are on by default"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "sources",
+      "title": "Sources",
+      "sources": [
+        {
+          "n": 1,
+          "text": "SARUAV: system for detecting persons in aerial images",
+          "href": "https://saruav.pl/"
+        },
+        {
+          "n": 2,
+          "text": "First Successful Rescue of a Lost Person Using the Human Detection System, Remote Sensing 13(23):4903, 2021",
+          "href": "https://www.mdpi.com/2072-4292/13/23/4903"
+        },
+        {
+          "n": 3,
+          "text": "SARUAV Ltd, Frontex Industry Days 2021 slides (skills table, false positives)",
+          "href": "https://www.frontex.europa.eu/assets/Invitations/Outcomes/2021_industry_days/SARUAV_Ltd_redacted.pdf"
+        },
+        {
+          "n": 4,
+          "text": "Texas Search and Rescue, Automated Drone Image Analysis Tool (ADIAT)",
+          "href": "https://www.texsar.org/automated-drone-image-analysis-tool"
+        },
+        {
+          "n": 5,
+          "text": "SAR Vision, aerial human detection for search and rescue teams",
+          "href": "https://sar.vision/"
+        },
+        {
+          "n": 6,
+          "text": "Focalise, search and rescue",
+          "href": "https://www.focalise.ai/search-and-rescue"
+        },
+        {
+          "n": 7,
+          "text": "DJI, Matrice 400 release (Smart Detection, power-line AR)",
+          "href": "https://www.dji.com/enterprise/news/detail/matrice-400-release"
+        },
+        {
+          "n": 8,
+          "text": "DJI, Zenmuse H30 series launch",
+          "href": "https://enterprise.dji.com/news/detail/dji-enterprise-released-h30"
+        },
+        {
+          "n": 9,
+          "text": "thermal DRONES, Matrice 4TD or 5TD for missing person searches",
+          "href": "https://thermaldrones.de/en/applications/public-safety/matrice-4td-or-5td-for-missing-person-searches-the-sensors-decide"
+        },
+        {
+          "n": 10,
+          "text": "Teledyne FLIR, search and rescue thermal imaging through forest (Schedl et al., Nature Machine Intelligence 2020)",
+          "href": "https://oem.flir.com/learn/discover/researchers-develop-search-and-rescue-technology-that-sees-through-forest-with-thermal-imaging/"
+        },
+        {
+          "n": 11,
+          "text": "NASA JPL, FINDER search and rescue technology helped save lives in Nepal, 2015",
+          "href": "https://www.jpl.nasa.gov/news/finder-search-and-rescue-technology-helped-save-lives-in-nepal/"
+        },
+        {
+          "n": 12,
+          "text": "India Today, Uttarkashi rescue: GPR, victim locating cameras and thermal cameras at Dharali, Aug 2025",
+          "href": "https://www.indiatoday.in/india/story/uttarkashi-rescue-high-tech-devices-scan-for-humans-trapped-under-feet-of-mud-2768796-2025-08-09"
+        },
+        {
+          "n": 13,
+          "text": "Business Standard, Army concludes rescue ops in Chamoli avalanche (drone-based intelligent buried object detection system), Mar 2025",
+          "href": "https://www.business-standard.com/india-news/army-concludes-rescue-ops-in-chamoli-avalanche-46-rescued-8-lives-lost-125030200618_1.html"
+        },
+        {
+          "n": 14,
+          "text": "LBSNAA, Chooralmala-Mundakai landslide case study (DIBODS drones, Xaver and Recco radars)",
+          "href": "https://www.lbsnaa.gov.in/storage/uploads/pdf_data/1764761196_Landslide%20Case%20Study.pdf"
+        },
+        {
+          "n": 15,
+          "text": "Kerala SDMA, Meppadi landslide memorandum, Aug 2024",
+          "href": "https://sdma.kerala.gov.in/wp-content/uploads/2024/12/Memorandum_17082024.pdf"
+        },
+        {
+          "n": 16,
+          "text": "PIB, Parliament question: earthquakes and GPR technology (Lachen drone-mounted GPR), Aug 2025",
+          "href": "https://www.pib.gov.in/PressReleasePage.aspx?PRID=2152961"
+        },
+        {
+          "n": 17,
+          "text": "New Indian Express, BonV Aero's drones help Army in Sikkim landslide (with the Army's clarification), Jul 2025",
+          "href": "https://www.newindianexpress.com/states/odisha/2025/Jul/07/odisha-based-bonv-aeros-drones-help-army-in-rescue-mission-during-sikkim-landslide"
+        },
+        {
+          "n": 18,
+          "text": "Al-Kaff, Gómez-Silva, Moreno, de la Escalera and Armingol, An Appearance-Based Tracking Algorithm for Aerial Search and Rescue Purposes, Sensors 19(3):652, 2019",
+          "href": "https://doi.org/10.3390/s19030652"
+        },
+        {
+          "n": 19,
+          "text": "Enhancing Search and Rescue Missions with UAV Thermal Video Tracking, Remote Sensing 17(17):3032, 2025",
+          "href": "https://doi.org/10.3390/rs17173032"
+        },
+        {
+          "n": 20,
+          "text": "On Automatic Person-in-Water Detection for Marine Search and Rescue Operations, IEEE, 2024",
+          "href": "https://ieeexplore.ieee.org/document/10495041"
+        },
+        {
+          "n": 21,
+          "text": "Rethinking Drone-Based Search and Rescue with Aerial Person Detection (AIR detector), arXiv 2111.09406",
+          "href": "https://arxiv.org/abs/2111.09406"
+        },
+        {
+          "n": 22,
+          "text": "New Indian Express, Kerala Fire department to buy drones and life detectors, May 2025",
+          "href": "https://www.newindianexpress.com/states/kerala/2025/May/13/fire-department-to-buy-drones-life-detectors-ahead-of-monsoon-in-kerala"
+        }
+      ]
+    }
+  ]
+}

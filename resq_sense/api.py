@@ -23,11 +23,14 @@ from . import __version__
 from .log import configure_logging
 from .pipeline import Pipeline
 from .schemas import (
+    ClearanceOut,
+    ClearRequest,
     DetectionOut,
     DetectResponse,
     HealthOut,
     IncidentOut,
     IncidentSummary,
+    RejectedOut,
     TriageLevel,
 )
 from .settings import Settings, get_settings
@@ -80,7 +83,8 @@ def create_app(settings: Settings | None = None, pipeline: Pipeline | None = Non
         title="ResQ Sense API",
         version=__version__,
         description="Person detection and incident log for search-and-rescue imagery. "
-        "Priority labels are a box-shape heuristic, not medical triage.",
+        "Each detection is checked for a human body with a pose model; priority comes from "
+        "the body's posture. It is a visual cue for rescuers, not medical triage.",
         lifespan=lifespan,
     )
 
@@ -90,6 +94,10 @@ def create_app(settings: Settings | None = None, pipeline: Pipeline | None = Non
 
     def get_pipeline(request: Request) -> Pipeline:
         return request.app.state.pipeline
+
+    def p_verifier(request: Request):
+        p = getattr(request.app.state, "pipeline", None)
+        return getattr(p, "verifier", None)
 
     def store(p: Pipeline):
         if p.logger is None:
@@ -116,7 +124,7 @@ def create_app(settings: Settings | None = None, pipeline: Pipeline | None = Non
     # ------------------------------------------------------------------ system
 
     @app.get("/health", response_model=HealthOut, tags=["system"])
-    def health() -> HealthOut:
+    def health(request: Request) -> HealthOut:
         return HealthOut(
             status="ok",
             version=__version__,
@@ -129,6 +137,9 @@ def create_app(settings: Settings | None = None, pipeline: Pipeline | None = Non
             alerts_enabled=bool(s.alert_webhook_url),
             retention_days=s.retention_days,
             max_upload_mb=s.max_upload_mb,
+            verify_people=p_verifier(request) is not None,
+            pose_model=getattr(p_verifier(request), "model_name", None),
+            min_track_frames=s.min_track_frames,
         )
 
     @app.get("/v1/models", dependencies=auth, tags=["system"])
@@ -202,6 +213,9 @@ def create_app(settings: Settings | None = None, pipeline: Pipeline | None = Non
             tiled=result.tiled,
             filter=result.filter_name,
             incidents_logged=len(result.new_incidents),
+            rejected=[
+                RejectedOut(box=d["box"], confidence=round(d["confidence"], 4)) for d in result.rejected
+            ],
         )
 
     @app.post("/v1/stream/reset", dependencies=auth, tags=["detection"])
@@ -240,6 +254,21 @@ def create_app(settings: Settings | None = None, pipeline: Pipeline | None = Non
             media_type="text/csv",
             headers={"Content-Disposition": 'attachment; filename="resq_incidents.csv"'},
         )
+
+    @app.post("/v1/incidents/clear", dependencies=auth, tags=["incidents"], response_model=ClearanceOut)
+    def clear_incidents(body: ClearRequest, p: Pipeline = Depends(get_pipeline)):
+        """Empty the incident log. Rows are archived as CSV on the server first; snapshot
+        files are deleted; the clearance is recorded and listed by /v1/incidents/clearances."""
+        result = store(p).clear_all(body.reason.strip())
+        if p.logger is not None:
+            p.logger.reset()
+        return ClearanceOut(**result)
+
+    @app.get(
+        "/v1/incidents/clearances", dependencies=auth, tags=["incidents"], response_model=list[ClearanceOut]
+    )
+    def list_clearances(limit: int = Query(20, ge=1, le=200), p: Pipeline = Depends(get_pipeline)):
+        return [ClearanceOut(**c) for c in store(p).clearances(limit)]
 
     @app.get("/v1/incidents/{incident_id}", dependencies=auth, tags=["incidents"], response_model=IncidentOut)
     def get_incident(incident_id: int, request: Request, p: Pipeline = Depends(get_pipeline)):

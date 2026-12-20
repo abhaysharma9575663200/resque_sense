@@ -24,6 +24,7 @@ def settings(tmp_path) -> Settings:
         privacy="pixelate",
         alert_webhook_url=None,
         retention_days=0,
+        min_track_frames=1,
     )
 
 

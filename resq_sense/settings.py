@@ -34,6 +34,15 @@ class Settings(BaseSettings):
     tile_overlap: float = Field(0.2, ge=0.0, lt=0.9)
     tracker: Literal["iou", "bytetrack", "botsort"] = "iou"
 
+    # Body check: a pose model confirms each detection has a human body and reads posture
+    # from it. Without it nothing is CRITICAL (posture unknown). See resq_sense/verify.py.
+    verify_people: bool = True
+    pose_model_path: str = str(ROOT_DIR / "yolov8n-pose.pt")
+    verify_min_height: int = Field(48, ge=8)  # px; smaller people are kept but unchecked
+    verify_keypoint_conf: float = Field(0.5, ge=0.0, le=1.0)
+    # Video: a tracked person is logged only after this many frames in a row at one level
+    min_track_frames: int = Field(3, ge=1)
+
     # Storage
     data_dir: Path = ROOT_DIR / "data"
     snapshots_dir: Path = ROOT_DIR / "snapshots"
