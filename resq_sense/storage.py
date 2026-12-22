@@ -41,11 +41,14 @@ CREATE TABLE IF NOT EXISTS clearances (
 ADDED_COLUMNS = (
     ("verification", "TEXT NOT NULL DEFAULT ''"),
     ("keypoints", "INTEGER NOT NULL DEFAULT 0"),
+    ("frame_width", "INTEGER NOT NULL DEFAULT 0"),  # 0 = logged before frame size was kept
+    ("frame_height", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 CSV_COLUMNS = [
     "id", "timestamp", "sector", "source", "tracker_id", "triage_level",
     "posture", "confidence", "box", "snapshot", "verification", "keypoints",
+    "frame_width", "frame_height",
 ]  # fmt: skip
 
 
@@ -83,8 +86,8 @@ class IncidentStore:
         with self._lock:
             cur = self._db.execute(
                 "INSERT INTO incidents (timestamp, sector, source, tracker_id, triage_level, posture, "
-                "confidence, x1, y1, x2, y2, snapshot, verification, keypoints) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "confidence, x1, y1, x2, y2, snapshot, verification, keypoints, frame_width, frame_height) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     incident["timestamp"],
                     incident.get("sector", "Unspecified"),
@@ -97,6 +100,8 @@ class IncidentStore:
                     incident.get("snapshot"),
                     incident.get("verification", ""),
                     int(incident.get("keypoints", 0)),
+                    int(incident.get("frame_width", 0)),
+                    int(incident.get("frame_height", 0)),
                 ),
             )  # fmt: skip
             self._db.commit()

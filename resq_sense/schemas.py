@@ -86,6 +86,8 @@ class IncidentOut(BaseModel):
     snapshot_url: str | None
     verification: str = ""
     keypoints: int = 0
+    frame_width: int = Field(0, description="Width of the analysed frame in pixels; 0 if unknown")
+    frame_height: int = Field(0, description="Height of the analysed frame in pixels; 0 if unknown")
 
 
 class IncidentSummary(BaseModel):

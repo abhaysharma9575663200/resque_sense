@@ -146,6 +146,8 @@ def test_incident_flow(client):
     incidents = client.get("/v1/incidents", params={"sector": "S9", "limit": 500}).json()
     assert len(incidents) == logged
     first = incidents[0]
+    image_h, image_w = response.json()["image_height"], response.json()["image_width"]
+    assert (first["frame_width"], first["frame_height"]) == (image_w, image_h)
 
     assert client.get(f"/v1/incidents/{first['id']}").json()["id"] == first["id"]
     snapshot = client.get(first["snapshot_url"])

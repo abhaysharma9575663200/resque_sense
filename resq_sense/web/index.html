@@ -13,7 +13,7 @@
 <body>
   <a class="skip-link" href="#main">Skip to console</a>
 
-  <header class="topbar">
+  <aside class="sidebar" aria-label="Navigation">
     <div class="brand">
       <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
         <circle cx="12" cy="12" r="8.5" />
@@ -27,10 +27,37 @@
     </div>
 
     <nav class="views" aria-label="Views">
-      <button class="view-tab" data-view="ops" aria-current="page">Operations</button>
-      <button class="view-tab" data-view="analytics">Analytics</button>
-      <button class="view-tab" data-view="system">System</button>
+      <p class="nav-label">Monitor</p>
+      <button class="view-tab" data-view="ops" aria-current="page">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3" /><path d="M12 2v4M12 18v4M2 12h4M18 12h4" /></svg>
+        <span>Operations</span>
+      </button>
+      <button class="view-tab" data-view="field">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3z" /><path d="M9 3v15M15 6v15" /></svg>
+        <span>Field</span>
+      </button>
+      <p class="nav-label">Review</p>
+      <button class="view-tab" data-view="analytics">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" /></svg>
+        <span>Analytics</span>
+      </button>
+      <button class="view-tab" data-view="system">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1" /></svg>
+        <span>System</span>
+      </button>
     </nav>
+
+    <div class="side-foot">
+      <span class="side-foot-label">Privacy</span>
+      <span class="side-foot-value" id="side-privacy">Checking</span>
+    </div>
+  </aside>
+
+  <header class="topbar">
+    <div class="page-head">
+      <h1 class="page-title" id="page-title">Operations</h1>
+      <p class="page-sub" id="page-sub">Live detection and incident queue</p>
+    </div>
 
     <div class="kpis" aria-label="Incidents logged, all time">
       <div class="kpi">
@@ -165,6 +192,64 @@
         </div>
         <div class="detail-body" id="detail-body"></div>
       </aside>
+    </section>
+
+    <!-- ============================================================ FIELD -->
+    <section class="view view-field" id="view-field" aria-label="Field" hidden>
+      <div class="tiles fd-tiles" id="fd-tiles"></div>
+
+      <div class="fd-grid">
+        <section class="pane fd-board" aria-labelledby="fd-board-title">
+          <div class="pane-head">
+            <div class="pane-title">
+              <h2 class="eyebrow" id="fd-board-title">Sector board</h2>
+              <span class="foot-note" id="fd-board-sub"></span>
+            </div>
+            <button class="btn btn-ghost btn-small" id="fd-sector-clear" hidden>All sectors</button>
+          </div>
+          <div class="sector-board" id="fd-board"></div>
+          <div class="pane-foot">
+            <span class="foot-note">Tint = incident count · red edge = critical present · select a sector to focus</span>
+          </div>
+        </section>
+
+        <section class="pane fd-heat" aria-labelledby="fd-heat-title">
+          <div class="pane-head">
+            <div class="pane-title">
+              <h2 class="eyebrow" id="fd-heat-title">Frame map</h2>
+              <div class="seg-control" role="group" aria-label="Frame map mode">
+                <button data-heat="heat" aria-pressed="true">Heat</button>
+                <button data-heat="points" aria-pressed="false">Points</button>
+              </div>
+            </div>
+            <span class="foot-note mono" id="fd-heat-scope"></span>
+          </div>
+          <div class="heat-stage" id="fd-heat-stage">
+            <span class="corner tl"></span><span class="corner tr"></span>
+            <span class="corner bl"></span><span class="corner br"></span>
+            <canvas id="fd-heat" role="img" aria-label="Where in the camera frame people were found"></canvas>
+            <div class="chart-empty heat-empty" id="fd-heat-empty" hidden></div>
+          </div>
+          <div class="pane-foot">
+            <span class="foot-note" id="fd-heat-note"></span>
+            <div class="legend" id="fd-heat-legend"></div>
+          </div>
+        </section>
+
+        <aside class="pane fd-feed" aria-labelledby="fd-feed-title">
+          <div class="pane-head">
+            <div class="pane-title">
+              <h2 class="eyebrow" id="fd-feed-title">Live feed</h2>
+              <span class="foot-note mono">UTC</span>
+            </div>
+            <span class="status-line foot-note"><span class="status-dot" id="fd-feed-dot"></span>3 s</span>
+          </div>
+          <div class="feed-list" id="fd-feed" aria-live="off"></div>
+          <div class="pane-foot">
+            <span class="foot-note" id="fd-feed-note"></span>
+          </div>
+        </aside>
+      </div>
     </section>
 
     <!-- ============================================================ ANALYTICS -->

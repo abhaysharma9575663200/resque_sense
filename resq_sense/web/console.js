@@ -20,7 +20,7 @@ const META = {
     note: "Body keypoints show an upright person standing on their legs. Lower priority unless other signs say otherwise.",
   },
 };
-const SERIES_HEX = "#338ced";
+const SERIES_HEX = "#3b82f6";
 const KEY_STORAGE = "resq.apiKey";
 const POLL_MS = 3000;
 const HEALTH_MS = 10000;
@@ -114,6 +114,7 @@ const state = {
   clearances: [],
   review: null,
   analytics: { range: "all", sector: "", rows: [], capped: false },
+  field: { sector: "", mode: "heat", points: [], rect: null },
 };
 
 // ------------------------------------------------------------------ API
@@ -207,9 +208,10 @@ async function downloadCsv() {
 // ------------------------------------------------------------------ status, clock, toast
 
 function setStatus(kind, text) {
-  const dot = $("#status-dot");
-  dot.classList.toggle("is-online", kind === "online");
-  dot.classList.toggle("is-offline", kind === "offline");
+  for (const dot of [$("#status-dot"), $("#fd-feed-dot")]) {
+    dot.classList.toggle("is-online", kind === "online");
+    dot.classList.toggle("is-offline", kind === "offline");
+  }
   $("#status-text").textContent = text;
 }
 
@@ -234,6 +236,9 @@ async function refreshHealth() {
     if (!res.ok) throw new Error();
     state.health = await res.json();
     setStatus("online", "Online");
+    const { privacy } = state.health;
+    $("#side-privacy").textContent =
+      { blur_faces: "Detected faces are blurred", pixelate: "Snapshots are pixelated", off: "Off: faces are visible" }[privacy] ?? privacy;
     renderSystem();
   } catch {
     setStatus("offline", "Offline");
@@ -289,6 +294,7 @@ async function refreshIncidents({ force = false } = {}) {
   const signature = `${summary.total}:${list[0]?.id ?? 0}`;
   if (!force && signature === state.signature) {
     updateAges();
+    if (state.view === "field") updateFieldAges();
     return;
   }
   state.signature = signature;
@@ -300,6 +306,7 @@ async function refreshIncidents({ force = false } = {}) {
   if (state.selectedId && !list.some((i) => i.id === state.selectedId)) state.selectedId = null;
   renderDetail();
   if (state.view === "analytics") loadAnalytics();
+  renderField(fresh);
 }
 
 function renderKpis() {
@@ -889,6 +896,16 @@ async function loadAnalytics() {
   body.classList.remove("is-loading");
 }
 
+function statTile(label, value, { icon, hero, sub } = {}) {
+  return el(
+    "div",
+    { class: `tile${hero ? " tile-hero" : ""}` },
+    el("span", { class: "tile-label" }, icon ? levelIcon(icon) : null, label),
+    el("span", { class: "tile-value", text: value }),
+    sub ? el("span", { class: "tile-sub", text: sub }) : null,
+  );
+}
+
 function renderAnalytics() {
   const { rows, range, capped } = state.analytics;
   const counts = { CRITICAL: 0, WARNING: 0, AMBULATORY: 0 };
@@ -899,14 +916,7 @@ function renderAnalytics() {
 
   $("#an-note").textContent = capped ? "Showing the latest 5,000 incidents in range" : "";
 
-  const tile = (label, value, { icon, hero, sub } = {}) =>
-    el(
-      "div",
-      { class: `tile${hero ? " tile-hero" : ""}` },
-      el("span", { class: "tile-label" }, icon ? levelIcon(icon) : null, label),
-      el("span", { class: "tile-value", text: value }),
-      sub ? el("span", { class: "tile-sub", text: sub }) : null,
-    );
+  const tile = statTile;
   put(
     $("#an-tiles"),
     tile("Incidents", fmtNum(rows.length), { hero: true, sub: RANGE_LABEL[range] }),
@@ -1200,7 +1210,8 @@ function renderLogTable(rows) {
 async function openIncident(id) {
   if (!state.incidents.some((i) => i.id === id)) {
     try {
-      state.incidents = [await api(`/v1/incidents/${id}`), ...state.incidents];
+      // Keep newest first: the field view reads the first row as the latest incident
+      state.incidents = [await api(`/v1/incidents/${id}`), ...state.incidents].sort((a, b) => b.id - a.id);
       renderQueue();
     } catch {
       return;
@@ -1208,6 +1219,443 @@ async function openIncident(id) {
   }
   setView("ops");
   selectIncident(id, { scroll: true });
+}
+
+// ------------------------------------------------------------------ field view
+// Sector board + frame map + live feed, built from the latest incidents the queue already holds.
+
+const FEED_CAP = 80;
+const ZONES = 3; // the frame map is split into 3 x 3 zones
+const HEAT_COLS = 120; // density grid resolution across the frame
+const POINT_HIT_PX = 10;
+
+const hasFrame = (i) => i.frame_width > 0 && i.frame_height > 0;
+const fmtTime = (iso) => new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "UTC" });
+const levelCounts = (rows) => {
+  const counts = { CRITICAL: 0, WARNING: 0, AMBULATORY: 0 };
+  rows.forEach((r) => counts[r.triage_level]++);
+  return counts;
+};
+
+function fieldRows() {
+  const s = state.field.sector;
+  return s ? state.incidents.filter((i) => i.sector === s) : state.incidents;
+}
+
+function renderField(fresh = new Set()) {
+  if (state.view !== "field") return;
+  if (state.field.sector && !state.incidents.some((i) => i.sector === state.field.sector)) state.field.sector = "";
+  const rows = fieldRows();
+  renderFieldTiles(rows);
+  renderSectorBoard(fresh);
+  renderFrameMap(rows);
+  renderFeed(rows, fresh);
+}
+
+// Donut of the priority mix, like the status rings in the reference dashboards.
+function priorityRing(counts, total) {
+  const size = 92;
+  const r = 38;
+  const c = 2 * Math.PI * r;
+  const svg = svgEl("svg", { class: "ring", viewBox: `0 0 ${size} ${size}`, role: "img", "aria-label": LEVELS.map((l) => `${META[l].label} ${counts[l]}`).join(", ") });
+  svg.append(svgEl("circle", { cx: size / 2, cy: size / 2, r, fill: "none", stroke: "#1f3050", "stroke-width": 9 }));
+  let offset = 0;
+  const gap = total > 1 ? 2 : 0;
+  for (const level of LEVELS) {
+    const n = counts[level];
+    if (!n || !total) continue;
+    const len = (n / total) * c;
+    svg.append(
+      svgEl("circle", {
+        cx: size / 2,
+        cy: size / 2,
+        r,
+        fill: "none",
+        stroke: META[level].hex,
+        "stroke-width": 9,
+        "stroke-linecap": "butt",
+        "stroke-dasharray": `${Math.max(0.5, len - gap)} ${c}`,
+        "stroke-dashoffset": -offset,
+        transform: `rotate(-90 ${size / 2} ${size / 2})`,
+      }),
+    );
+    offset += len;
+  }
+  const label = svgEl("text", { x: size / 2, y: size / 2 + 1, "text-anchor": "middle", "dominant-baseline": "middle", "font-size": 20, "font-weight": 600 });
+  label.textContent = fmtNum(total);
+  const sub = svgEl("text", { x: size / 2, y: size / 2 + 17, "text-anchor": "middle", "font-size": 9, fill: "#9aabc6" });
+  sub.textContent = "PEOPLE";
+  svg.append(label, sub);
+  return svg;
+}
+
+function renderFieldTiles(rows) {
+  const now = Date.now();
+  const bySector = new Map();
+  state.incidents.forEach((i) => bySector.set(i.sector, [...(bySector.get(i.sector) ?? []), i]));
+  const critSectors = [...bySector.values()].filter((list) => list.some((i) => i.triage_level === "CRITICAL")).length;
+  const recent = rows.filter((i) => now - Date.parse(i.timestamp) <= 10 * 60e3).length;
+  const located = rows.filter(hasFrame).length;
+  const newest = rows[0];
+  const total = state.summary?.total ?? state.incidents.length;
+  const scope = state.field.sector || (total > state.incidents.length ? `Latest ${state.incidents.length} of ${fmtNum(total)}` : "All incidents");
+  put(
+    $("#fd-tiles"),
+    el(
+      "div",
+      { class: "tile tile-hero" },
+      priorityRing(levelCounts(rows), rows.length),
+      el(
+        "div",
+        { class: "tile-stack" },
+        el("span", { class: "tile-label", text: "In view" }),
+        el("span", { class: "tile-sub", text: scope }),
+        el("div", { class: "legend" }, LEVELS.map((l) => el("span", { class: "legend-item" }, levelIcon(l), META[l].label))),
+      ),
+    ),
+    statTile("Active sectors", fmtNum(bySector.size), { sub: "with incidents" }),
+    statTile("Sectors with critical", fmtNum(critSectors), { icon: "CRITICAL", sub: critSectors ? "need ground check first" : "none" }),
+    statTile("Last 10 min", fmtNum(recent), { sub: "new incidents" }),
+    statTile("Last incident", newest ? fmtAgo(newest.timestamp) : "–", { sub: newest ? `${incId(newest.id)} · ${newest.sector}` : "nothing logged yet" }),
+    statTile("On the frame map", rows.length ? pct(located / rows.length) : "–", { sub: `${fmtNum(located)} with frame size` }),
+  );
+}
+
+// Up to four privacy-filtered snapshots per sector, most urgent first.
+function sectorFaces(list) {
+  const withSnap = list.filter((i) => i.snapshot_url).sort((a, b) => RANK[a.triage_level] - RANK[b.triage_level] || b.id - a.id);
+  if (!withSnap.length) return null;
+  const shown = withSnap.slice(0, 4).map((inc) => {
+    const img = el("img", { alt: "", loading: "lazy", decoding: "async" });
+    setImage(img, inc);
+    return img;
+  });
+  const more = withSnap.length - shown.length;
+  return el("span", { class: "sector-faces", "aria-hidden": "true" }, shown, more > 0 ? el("span", { class: "more", text: `+${more}` }) : null);
+}
+
+function renderSectorBoard(fresh) {
+  const host = $("#fd-board");
+  const bySector = new Map();
+  for (const i of state.incidents) bySector.set(i.sector, [...(bySector.get(i.sector) ?? []), i]);
+  const names = [...bySector.keys()].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+  const max = Math.max(1, ...[...bySector.values()].map((l) => l.length));
+  $("#fd-board-sub").textContent = names.length ? `${names.length} sector${names.length === 1 ? "" : "s"}` : "";
+  $("#fd-sector-clear").hidden = !state.field.sector;
+  if (!names.length) {
+    put(host, el("div", { class: "empty" }, el("strong", { text: "No sectors yet" }), "Set a sector name in Operations and analyse imagery with logging on."));
+    return;
+  }
+  put(
+    host,
+    ...names.map((name) => {
+      const list = bySector.get(name);
+      const counts = levelCounts(list);
+      const node = el(
+        "button",
+        {
+          class: `sector${list.some((i) => fresh.has(i.id)) ? " is-new" : ""}`,
+          "data-sector": name,
+          "data-critical": String(counts.CRITICAL > 0),
+          "aria-pressed": String(state.field.sector === name),
+          "aria-label": `${name}: ${list.length} incidents, ${LEVELS.map((l) => `${counts[l]} ${META[l].label.toLowerCase()}`).join(", ")}`,
+        },
+        el("span", { class: "sector-top" }, el("span", { class: "sector-name", text: name }), el("span", { class: "sector-age", "data-ts": list[0].timestamp, text: fmtAgo(list[0].timestamp) })),
+        el("span", { class: "sector-row" }, el("span", { class: "sector-count", text: fmtNum(list.length) }), sectorFaces(list)),
+        segmentedBar(counts),
+        el("span", { class: "sector-levels" }, LEVELS.map((l) => el("span", {}, levelIcon(l, 8), String(counts[l])))),
+      );
+      node.style.setProperty("--heat", (list.length / max).toFixed(3));
+      return node;
+    }),
+  );
+}
+
+// ---- frame map: where in the camera frame people were found (box centres, normalised 0..1)
+
+function framePoints(rows) {
+  return rows.filter(hasFrame).map((i) => ({
+    id: i.id,
+    level: i.triage_level,
+    x: Math.min(1, Math.max(0, (i.box[0] + i.box[2]) / 2 / i.frame_width)),
+    y: Math.min(1, Math.max(0, (i.box[1] + i.box[3]) / 2 / i.frame_height)),
+    aspect: i.frame_width / i.frame_height,
+  }));
+}
+
+function frameRect(canvas, aspect) {
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  const fw = Math.min(w, h * aspect);
+  const fh = fw / aspect;
+  return { x: (w - fw) / 2, y: (h - fh) / 2, w: fw, h: fh };
+}
+
+function renderFrameMap(rows) {
+  const canvas = $("#fd-heat");
+  const empty = $("#fd-heat-empty");
+  const points = framePoints(rows);
+  state.field.points = points;
+  const missing = rows.length - points.length;
+  $("#fd-heat-scope").textContent = state.field.sector || "All sectors";
+  $("#fd-heat-note").textContent = missing
+    ? `${fmtNum(points.length)} placed · ${fmtNum(missing)} logged before frame size was kept`
+    : `${fmtNum(points.length)} placed · box centres`;
+  put(
+    $("#fd-heat-legend"),
+    state.field.mode === "points"
+      ? LEVELS.map((l) => el("span", { class: "legend-item" }, levelIcon(l), META[l].label))
+      : el("span", { class: "legend-item" }, "Low", el("span", { class: "heat-ramp", "aria-hidden": "true" }), "High"),
+  );
+
+  const dpr = window.devicePixelRatio || 1;
+  const cw = canvas.clientWidth;
+  const ch = canvas.clientHeight;
+  if (!cw || !ch) return;
+  canvas.width = Math.round(cw * dpr);
+  canvas.height = Math.round(ch * dpr);
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cw, ch);
+
+  empty.hidden = points.length > 0;
+  canvas.classList.toggle("is-clickable", state.field.mode === "points" && points.length > 0);
+  if (!points.length) {
+    empty.textContent = rows.length
+      ? "These incidents were logged before frame size was kept. New detections will appear here."
+      : "No incidents yet. Detected people are placed where they appeared in the camera frame.";
+    return;
+  }
+
+  // Most frames share one shape; use the median aspect so the map matches the camera.
+  const aspects = points.map((p) => p.aspect).sort((a, b) => a - b);
+  const rect = frameRect(canvas, aspects[Math.floor(aspects.length / 2)]);
+  state.field.rect = rect;
+
+  drawMapGrid(ctx, rect);
+  if (state.field.mode === "heat") drawHeat(ctx, rect, points);
+  else drawPoints(ctx, rect, points);
+  drawZones(ctx, rect, points);
+}
+
+// Map-style backdrop: navy field with a fine survey grid, like the live maps in the references.
+function drawMapGrid(ctx, rect) {
+  const g = ctx.createLinearGradient(rect.x, rect.y, rect.x, rect.y + rect.h);
+  g.addColorStop(0, "#0b1528");
+  g.addColorStop(1, "#070e1c");
+  ctx.fillStyle = g;
+  ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+  ctx.save();
+  ctx.strokeStyle = "rgba(122, 156, 220, 0.07)";
+  ctx.lineWidth = 1;
+  const step = Math.max(18, Math.min(rect.w, rect.h) / 16);
+  ctx.beginPath();
+  for (let x = rect.x + step; x < rect.x + rect.w; x += step) {
+    ctx.moveTo(Math.round(x) + 0.5, rect.y);
+    ctx.lineTo(Math.round(x) + 0.5, rect.y + rect.h);
+  }
+  for (let y = rect.y + step; y < rect.y + rect.h; y += step) {
+    ctx.moveTo(rect.x, Math.round(y) + 0.5);
+    ctx.lineTo(rect.x + rect.w, Math.round(y) + 0.5);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawHeat(ctx, rect, points) {
+  const cols = HEAT_COLS;
+  const rows = Math.max(1, Math.round((cols * rect.h) / rect.w));
+  const grid = new Float32Array(cols * rows);
+  const sigma = Math.max(2, cols / 26);
+  const reach = Math.ceil(sigma * 3);
+  for (const p of points) {
+    const cx = p.x * (cols - 1);
+    const cy = p.y * (rows - 1);
+    for (let gy = Math.max(0, Math.floor(cy - reach)); gy <= Math.min(rows - 1, Math.ceil(cy + reach)); gy++) {
+      for (let gx = Math.max(0, Math.floor(cx - reach)); gx <= Math.min(cols - 1, Math.ceil(cx + reach)); gx++) {
+        const d2 = (gx - cx) ** 2 + (gy - cy) ** 2;
+        grid[gy * cols + gx] += Math.exp(-d2 / (2 * sigma * sigma));
+      }
+    }
+  }
+  const peak = Math.max(...grid);
+  const img = new ImageData(cols, rows);
+  for (let k = 0; k < grid.length; k++) {
+    const v = peak ? grid[k] / peak : 0;
+    // ramp: transparent -> blue -> cyan -> white at the peak
+    const a = Math.min(1, v * 1.7);
+    const cyan = Math.min(1, Math.max(0, (v - 0.25) / 0.45));
+    const white = Math.max(0, (v - 0.7) / 0.3);
+    const r0 = 59 + (56 - 59) * cyan;
+    const g0 = 130 + (189 - 130) * cyan;
+    const b0 = 246 + (248 - 246) * cyan;
+    img.data[k * 4] = Math.round(r0 + (255 - r0) * white);
+    img.data[k * 4 + 1] = Math.round(g0 + (255 - g0) * white);
+    img.data[k * 4 + 2] = Math.round(b0 + (255 - b0) * white);
+    img.data[k * 4 + 3] = Math.round(255 * a * 0.92);
+  }
+  const off = document.createElement("canvas");
+  off.width = cols;
+  off.height = rows;
+  off.getContext("2d").putImageData(img, 0, 0);
+  ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.globalCompositeOperation = "lighter";
+  ctx.drawImage(off, rect.x, rect.y, rect.w, rect.h);
+  ctx.restore();
+}
+
+function drawPoints(ctx, rect, points) {
+  const order = [...points].sort((a, b) => RANK[b.level] - RANK[a.level]); // critical drawn last, on top
+  const newest = points.reduce((m, p) => (p.id > (m?.id ?? -1) ? p : m), null);
+  if (newest) {
+    const x = rect.x + newest.x * rect.w;
+    const y = rect.y + newest.y * rect.h;
+    ctx.save();
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.55)";
+    ctx.lineWidth = 1.5;
+    for (const rr of [11, 18]) {
+      ctx.beginPath();
+      ctx.arc(x, y, rr, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.25)";
+    }
+    ctx.restore();
+  }
+  for (const p of order) {
+    const x = rect.x + p.x * rect.w;
+    const y = rect.y + p.y * rect.h;
+    const hex = META[p.level]?.hex ?? "#808080";
+    ctx.fillStyle = hex;
+    ctx.strokeStyle = "rgba(5, 9, 18, 0.9)";
+    ctx.lineWidth = 1;
+    ctx.shadowColor = hex;
+    ctx.shadowBlur = 12;
+    ctx.beginPath();
+    if (p.level === "CRITICAL") {
+      ctx.moveTo(x, y - 6);
+      ctx.lineTo(x + 6, y + 4.5);
+      ctx.lineTo(x - 6, y + 4.5);
+    } else if (p.level === "WARNING") {
+      ctx.moveTo(x, y - 5.5);
+      ctx.lineTo(x + 5.5, y);
+      ctx.lineTo(x, y + 5.5);
+      ctx.lineTo(x - 5.5, y);
+    } else {
+      ctx.arc(x, y, 4.5, 0, Math.PI * 2);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.stroke();
+  }
+}
+
+function drawZones(ctx, rect, points) {
+  const counts = Array.from({ length: ZONES * ZONES }, () => 0);
+  for (const p of points) counts[Math.min(ZONES - 1, Math.floor(p.y * ZONES)) * ZONES + Math.min(ZONES - 1, Math.floor(p.x * ZONES))]++;
+  ctx.save();
+  ctx.strokeStyle = "rgba(56, 189, 248, 0.22)";
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4, 6]);
+  for (let k = 1; k < ZONES; k++) {
+    const x = Math.round(rect.x + (rect.w * k) / ZONES) + 0.5;
+    const y = Math.round(rect.y + (rect.h * k) / ZONES) + 0.5;
+    ctx.beginPath();
+    ctx.moveTo(x, rect.y);
+    ctx.lineTo(x, rect.y + rect.h);
+    ctx.moveTo(rect.x, y);
+    ctx.lineTo(rect.x + rect.w, y);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  ctx.strokeStyle = "rgba(122, 156, 220, 0.28)";
+  ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.w - 1, rect.h - 1);
+  ctx.font = '500 11px "JetBrains Mono", Consolas, monospace';
+  ctx.textBaseline = "top";
+  const rowsName = ["TOP", "MID", "LOW"];
+  const colsName = ["L", "C", "R"];
+  for (let r = 0; r < ZONES; r++) {
+    for (let c = 0; c < ZONES; c++) {
+      const n = counts[r * ZONES + c];
+      const x = rect.x + (rect.w * c) / ZONES + 8;
+      const y = rect.y + (rect.h * r) / ZONES + 8;
+      const label = `${rowsName[r]}-${colsName[c]}  ${n}`;
+      const w = ctx.measureText(label).width + 10;
+      ctx.fillStyle = n ? "rgba(59, 130, 246, 0.28)" : "rgba(5, 9, 18, 0.7)";
+      ctx.beginPath();
+      ctx.roundRect(x - 5, y - 3, w, 18, 5);
+      ctx.fill();
+      ctx.fillStyle = n ? "#e8eef8" : "#66779a";
+      ctx.fillText(label, x, y);
+    }
+  }
+  ctx.restore();
+}
+
+function pointAt(event) {
+  const { rect, points, mode } = state.field;
+  if (mode !== "points" || !rect || !points?.length) return null;
+  const box = event.currentTarget.getBoundingClientRect();
+  const mx = event.clientX - box.left;
+  const my = event.clientY - box.top;
+  let best = null;
+  let bestD = POINT_HIT_PX ** 2;
+  for (const p of points) {
+    const d = (rect.x + p.x * rect.w - mx) ** 2 + (rect.y + p.y * rect.h - my) ** 2;
+    if (d <= bestD) {
+      best = p;
+      bestD = d;
+    }
+  }
+  return best;
+}
+
+// ---- live feed
+
+const feedTime = (iso) => `${fmtTime(iso)} UTC · ${fmtAgo(iso)}`;
+
+function renderFeed(rows, fresh) {
+  const host = $("#fd-feed");
+  const shown = rows.slice(0, FEED_CAP);
+  $("#fd-feed-note").textContent = rows.length > FEED_CAP ? `Newest ${FEED_CAP} of ${fmtNum(rows.length)} in view` : `${fmtNum(rows.length)} in view`;
+  if (!shown.length) {
+    put(host, el("div", { class: "empty" }, el("strong", { text: "Quiet" }), "New incidents stream in here as they are logged."));
+    return;
+  }
+  const scroll = host.scrollTop;
+  put(
+    host,
+    ...shown.map((inc) => {
+      const img = el("img", { class: "feed-thumb", alt: "", loading: "lazy", decoding: "async" });
+      setImage(img, inc);
+      return el(
+        "button",
+        { class: `feed-item${fresh.has(inc.id) ? " is-new" : ""}`, "data-id": inc.id, "data-level": inc.triage_level },
+        img,
+        el(
+          "span",
+          { class: "feed-body" },
+          el("span", { class: "feed-top" }, el("span", { class: "feed-text", text: `${incId(inc.id)} · ${inc.sector}` }), levelTag(inc.triage_level)),
+          el("span", { class: "feed-meta", text: `${inc.posture} · ${pct(inc.confidence)}` }),
+          el("span", { class: "feed-time", title: fmtDateTime(inc.timestamp), "data-ts": inc.timestamp, text: feedTime(inc.timestamp) }),
+        ),
+      );
+    }),
+  );
+  host.scrollTop = scroll;
+}
+
+function setFieldSector(name) {
+  state.field.sector = state.field.sector === name ? "" : name;
+  renderField();
+}
+
+function updateFieldAges() {
+  renderFieldTiles(fieldRows());
+  for (const node of $$(".sector-age")) node.textContent = fmtAgo(node.dataset.ts);
+  for (const node of $$(".feed-time")) node.textContent = feedTime(node.dataset.ts);
 }
 
 // ------------------------------------------------------------------ system view
@@ -1379,18 +1827,30 @@ async function loadReview() {
 
 // ------------------------------------------------------------------ views
 
+const VIEW_TITLES = {
+  ops: ["Operations", "Live detection and incident queue"],
+  field: ["Field", "Sectors, where people were found, and the live feed"],
+  analytics: ["Analytics", "Trends across the incident log"],
+  system: ["System", "Service, access and detection review"],
+};
+
 function setView(view) {
   state.view = view;
+  const [title, sub] = VIEW_TITLES[view] ?? VIEW_TITLES.ops;
+  $("#page-title").textContent = title;
+  $("#page-sub").textContent = sub;
   for (const b of $$(".view-tab")) {
     if (b.dataset.view === view) b.setAttribute("aria-current", "page");
     else b.removeAttribute("aria-current");
   }
   $("#view-ops").hidden = view !== "ops";
+  $("#view-field").hidden = view !== "field";
   $("#view-analytics").hidden = view !== "analytics";
   $("#view-system").hidden = view !== "system";
   history.replaceState(null, "", view === "ops" ? location.pathname : `#${view}`);
   hideTip();
   if (view === "analytics") loadAnalytics();
+  if (view === "field") renderField();
   if (view === "system") {
     renderSystem();
     loadClearances();
@@ -1559,6 +2019,40 @@ function wire() {
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) refreshIncidents({ force: true });
   });
+  // field
+  $("#fd-board").addEventListener("click", (e) => {
+    const tile = e.target.closest(".sector");
+    if (tile) setFieldSector(tile.dataset.sector);
+  });
+  $("#fd-sector-clear").addEventListener("click", () => setFieldSector(state.field.sector));
+  for (const b of $$("[data-heat]")) {
+    b.addEventListener("click", () => {
+      state.field.mode = b.dataset.heat;
+      for (const x of $$("[data-heat]")) x.setAttribute("aria-pressed", String(x === b));
+      renderFrameMap(fieldRows());
+    });
+  }
+  const heat = $("#fd-heat");
+  heat.addEventListener("click", (e) => {
+    const p = pointAt(e);
+    if (p) openIncident(p.id);
+  });
+  heat.addEventListener("pointermove", (e) => {
+    const p = pointAt(e);
+    if (!p) return hideTip();
+    const inc = state.incidents.find((i) => i.id === p.id);
+    if (inc) {
+      const meta = META[inc.triage_level];
+      showTip(e.clientX, e.clientY, incId(inc.id), [{ value: meta.label, label: `${inc.sector} · ${pct(inc.confidence)}`, color: meta.hex }]);
+    }
+  });
+  heat.addEventListener("pointerleave", hideTip);
+  new ResizeObserver(() => state.view === "field" && renderFrameMap(fieldRows())).observe($("#fd-heat-stage"));
+  $("#fd-feed").addEventListener("click", (e) => {
+    const item = e.target.closest(".feed-item");
+    if (item) openIncident(Number(item.dataset.id));
+  });
+
   window.addEventListener("beforeunload", () => state.camera.running && stopCamera());
 }
 
@@ -1574,7 +2068,7 @@ async function init() {
   setInterval(refreshIncidents, POLL_MS);
   setInterval(refreshHealth, HEALTH_MS);
   const hash = location.hash.slice(1);
-  if (["analytics", "system"].includes(hash)) setView(hash);
+  if (["field", "analytics", "system"].includes(hash)) setView(hash);
 }
 
 init();

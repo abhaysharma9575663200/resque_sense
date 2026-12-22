@@ -89,6 +89,8 @@ class IncidentLogger:
             "snapshot": snapshot,
             "verification": detection.get("verification", ""),
             "keypoints": int(detection.get("keypoints", 0)),
+            "frame_width": int(width),
+            "frame_height": int(height),
         }
         incident["id"] = self.store.add(incident)
         self.alerter.notify(incident)

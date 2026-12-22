@@ -196,3 +196,38 @@ def test_logger_stores_relative_snapshot_names(settings, frame):
     logger = IncidentLogger(settings, alerter=_FakeAlerter())
     incident = logger.log_detection(frame, make_detection([0, 0, 50, 50], tracker_id=None))
     assert "/" not in incident["snapshot"] and "\\" not in incident["snapshot"]
+
+
+def test_logger_keeps_frame_size_for_the_field_heat_map(settings, frame):
+    logger = IncidentLogger(settings, alerter=_FakeAlerter())
+    incident = logger.log_detection(frame, make_detection([10, 20, 60, 120], tracker_id=None))
+    height, width = frame.shape[:2]
+    stored = logger.store.get(incident["id"])
+    assert (stored["frame_width"], stored["frame_height"]) == (width, height)
+    assert "frame_width" in logger.store.to_csv().splitlines()[0]
+
+
+def test_old_databases_gain_frame_size_columns(tmp_path):
+    import sqlite3
+
+    db = tmp_path / "old.sqlite"
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE incidents (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, "
+        "sector TEXT NOT NULL, source TEXT NOT NULL, tracker_id INTEGER, triage_level TEXT NOT NULL, "
+        "posture TEXT NOT NULL, confidence REAL NOT NULL, x1 INTEGER, y1 INTEGER, x2 INTEGER, "
+        "y2 INTEGER, snapshot TEXT)"
+    )
+    con.execute(
+        "INSERT INTO incidents (timestamp, sector, source, triage_level, posture, confidence, "
+        "x1, y1, x2, y2) VALUES ('2026-12-01T00:00:00+00:00', 'A', 'old', 'WARNING', 'x', 0.5, 1, 2, 3, 4)"
+    )
+    con.commit()
+    con.close()
+
+    s = IncidentStore(db, tmp_path / "snaps")
+    try:
+        old = s.get(1)
+        assert (old["frame_width"], old["frame_height"]) == (0, 0)  # unknown, not guessed
+    finally:
+        s.close()
